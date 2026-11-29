@@ -82,6 +82,7 @@ Dashboard และ SDK เป็นตัวเดียวกับเวอ�
 | `GOOGLE_OAUTH_CLIENT_SECRET` | Secret | client secret ของ OAuth client ด้านบน |
 | `META_APP_ID` | Secret | App ID ของแอป Meta สำหรับเชื่อม Facebook Page ดู [social.md](social.md) |
 | `META_APP_SECRET` | Secret | App secret ของแอป Meta |
+| `META_CONFIG_ID` | Variable | Configuration ID ของ Facebook Login for Business (ถ้าแอปใช้ Login for Business) |
 | `THREADS_APP_ID` | Secret | Threads app ID (อยู่ในแอป Meta เดียวกัน แต่เป็นคนละเลข) |
 | `THREADS_APP_SECRET` | Secret | Threads app secret |
 

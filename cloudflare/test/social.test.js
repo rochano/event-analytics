@@ -125,6 +125,12 @@ test("facebook: connect, sync with a retired metric, pick a page, unlink", async
   r = await call(e, "GET", "social/facebook/callback?code=x&state=bad.sig", { key: "", now });
   assert.match(r.location, /social_error=/);
 
+  e.META_CONFIG_ID = "cfg1";
+  r = await call(e, "POST", "admin/social/facebook/2/connect", { admin: "admin_secret", now });
+  assert.equal(new URL(r.data.url).searchParams.get("config_id"), "cfg1");
+  assert.equal(new URL(r.data.url).searchParams.get("scope"), null);
+  delete e.META_CONFIG_ID;
+
   r = await connect(e, "facebook", "fcode", now);
   assert.match(r.location, /^\/admin\.html\?social=facebook/);
   const stored = e.DB.raw.prepare("SELECT token, choices FROM social_links WHERE app_id = 2").get();

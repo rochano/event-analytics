@@ -95,8 +95,12 @@ export async function authUrl(env, origin, provider, appId, now = Date.now()) {
       client_id: c.id, redirect_uri: redirectUri(origin, provider), scope: THREADS_SCOPES, response_type: "code", state,
     });
   }
+  // Facebook Login for Business apps ignore scope and take the permissions
+  // from a login configuration instead (META_CONFIG_ID).
+  const configId = String(env.META_CONFIG_ID || "").trim();
   return "https://www.facebook.com/v25.0/dialog/oauth?" + new URLSearchParams({
-    client_id: c.id, redirect_uri: redirectUri(origin, provider), scope: FB_SCOPES, response_type: "code", state,
+    client_id: c.id, redirect_uri: redirectUri(origin, provider), response_type: "code", state,
+    ...(configId ? { config_id: configId } : { scope: FB_SCOPES }),
   });
 }
 
