@@ -15,6 +15,7 @@ export const onRequest = async ({ env }) => {
     `youtube: ${env.GOOGLE_OAUTH_CLIENT_ID && env.GOOGLE_OAUTH_CLIENT_SECRET ? "on" : "off (set GOOGLE_OAUTH_CLIENT_ID and GOOGLE_OAUTH_CLIENT_SECRET to import YouTube)"}`,
     `facebook: ${env.META_APP_ID && env.META_APP_SECRET ? "on" : "off (set META_APP_ID and META_APP_SECRET to import a Facebook Page)"}`,
     `threads: ${env.THREADS_APP_ID && env.THREADS_APP_SECRET ? "on" : "off (set THREADS_APP_ID and THREADS_APP_SECRET to import Threads)"}`,
+    `tiktok: ${env.TIKTOK_CLIENT_KEY && env.TIKTOK_CLIENT_SECRET ? "on" : "off (set TIKTOK_CLIENT_KEY and TIKTOK_CLIENT_SECRET to import TikTok)"}`,
     `projects: ${projects.length ? projects.map((p) => `#${p.appId}${p.name ? " " + p.name : ""}${p.readKey ? "" : " (no read key)"}`).join(", ") : "NONE (add one on /admin.html, or set PROJECTS)"}`,
   ];
   return new Response(lines.join("\n") + "\n", { headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });

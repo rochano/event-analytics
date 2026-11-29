@@ -406,6 +406,7 @@
       if (state.tab !== "social" || state.days !== d) return;
       renderSocial("facebook", s.facebook);
       renderSocial("threads", s.threads);
+      if (s.tiktok) renderSocial("tiktok", s.tiktok);
       var first = ["facebook", "threads"].some(function (p) { return s[p].linked && !s[p].synced_at && !s[p].error; });
       if (first && round < 3) apiPost("social/sync").then(function () { loadSocial(round + 1); }).catch(noop);
     }).catch(function (e) {
@@ -421,13 +422,13 @@
   }
 
   function renderSocial(pr, s) {
-    var label = pr === "threads" ? "Threads" : "Facebook Page";
+    var label = pr === "threads" ? "Threads" : pr === "tiktok" ? "TikTok" : "Facebook Page";
     var el = $("#so-" + pr);
     var head = '<div class="card"><div class="card-head"><h2>' + label + (s.linked ? " · " + esc(s.name || s.account_id) : "") + '</h2><span class="muted">' +
       (!s.linked ? "ยังไม่ได้เชื่อม" : s.syncing ? "กำลังดึงข้อมูล..." : s.synced_at ? "อัปเดต " + when(s.synced_at) : "กำลังดึงข้อมูล...") + "</span></div>";
     if (!s.linked) {
       el.innerHTML = head + "<p>เชื่อม " + label + " เพื่อดูยอดคนเห็น การมีส่วนร่วม และผู้ติดตาม ในที่เดียวกับข้อมูลเกม</p>" +
-        (s.ready ? '<p>ผู้ดูแลกด <strong>เชื่อม</strong> ในหน้า <a href="admin.html#social">จัดการโปรเจกต์</a></p>' : '<p class="muted">ผู้ดูแลระบบยังไม่ได้ตั้งแอป Meta</p>') + "</div>";
+        (s.ready ? '<p>ผู้ดูแลกด <strong>เชื่อม</strong> ในหน้า <a href="admin.html#social">จัดการโปรเจกต์</a></p>' : '<p class="muted">ผู้ดูแลระบบยังไม่ได้ตั้งแอป ' + (pr === "tiktok" ? "TikTok" : "Meta") + "</p>") + "</div>";
       return;
     }
     var html = head + '<div class="kpis inner-kpis"><div class="kpi"><span class="label">ผู้ติดตามทั้งหมด</span><span class="value">' + fmt(s.followers) + "</span></div></div>" +
@@ -436,7 +437,16 @@
       var t = s.totals, p = s.previous;
       var v = function (k) { return t[k] || 0; };
       var kp;
-      if (pr === "threads") {
+      var gain = function (k) { var n = v(k); return (n > 0 ? "+" : "") + fmt(n); };
+      if (pr === "tiktok") {
+        var c = s.current || {};
+        kp = [
+          ["ยอดวิวที่เพิ่ม", gain("views"), delta(v("views"), p.views || 0, true)],
+          ["ผู้ติดตามที่เพิ่ม", gain("followers"), '<span class="delta muted">ตอนนี้ ' + fmt(c.followers || 0) + "</span>"],
+          ["ไลก์ที่เพิ่ม", gain("likes"), '<span class="delta muted">รวม ' + fmt(c.likes || 0) + "</span>"],
+          ["วิดีโอ", fmt(c.videos || 0), '<span class="delta muted">ยอดวิวรวม ' + fmt(c.views || 0) + "</span>"]
+        ];
+      } else if (pr === "threads") {
         var w = s.window_totals || {};
         kp = [
           ["ยอดวิว", fmt(v("views")), delta(v("views"), p.views || 0, true)],
@@ -453,13 +463,14 @@
           ["ผู้ติดตามสุทธิ", (net > 0 ? "+" : "") + fmt(net), '<span class="delta muted">+' + fmt(v("page_daily_follows_unique")) + " / −" + fmt(v("page_daily_unfollows_unique")) + "</span>"]
         ];
       }
-      html += kpiRow(kp) + '<div class="card"><div class="card-head"><h2>' + (pr === "threads" ? "ยอดวิวรายวัน" : "ยอดการเห็นรายวัน") + '</h2><span class="muted">' +
+      html += kpiRow(kp) + '<div class="card"><div class="card-head"><h2>' + (pr === "facebook" ? "ยอดการเห็นรายวัน" : "ยอดวิวรายวัน") + '</h2><span class="muted">' +
         esc(s.from + " ถึง " + s.to) + '</span></div><div class="chart">' +
         lineChart(s.trend.map(function (x) { return x.value; }), s.trend.map(function (x) { return x.t; })) + "</div>" +
+        (pr === "tiktok" && s.first_day === s.last_day ? '<p class="muted">TikTok ให้แค่ยอดรวม gstats จดยอดรวมทุกวันแล้วหาส่วนต่าง กราฟจะเริ่มมีตัวเลขตั้งแต่วันที่สองหลังเชื่อม</p>' : "") +
         (pr === "facebook" && !s.last_day ? '<p class="muted">Facebook ยังไม่ส่งข้อมูลรายวัน (เพจต้องมีผู้ติดตามอย่างน้อย 100 คน) ตัวเลขโพสต์ด้านล่างยังใช้ได้</p>' : "") + "</div>";
     }
     var posts = s.posts || [];
-    var cols = pr === "threads" ? [["views", "วิว"], ["likes", "ไลก์"], ["replies", "ตอบ"], ["reposts", "รีโพสต์"]] : [["reactions", "รีแอ็กชัน"], ["comments", "คอมเมนต์"], ["shares", "แชร์"]];
+    var cols = pr === "tiktok" ? [["views", "วิว"], ["likes", "ไลก์"], ["comments", "คอมเมนต์"], ["shares", "แชร์"]] : pr === "threads" ? [["views", "วิว"], ["likes", "ไลก์"], ["replies", "ตอบ"], ["reposts", "รีโพสต์"]] : [["reactions", "รีแอ็กชัน"], ["comments", "คอมเมนต์"], ["shares", "แชร์"]];
     var note = s.posts_note === "no_reactions" ? '<p class="muted">ยังไม่มีสิทธิ์อ่านรีแอ็กชันและคอมเมนต์ (pages_read_user_content) กดเชื่อมใหม่ในหน้า admin เพื่อเพิ่ม</p>' : "";
     html += '<div class="card"><h2>โพสต์ล่าสุด</h2>' + note + '<div class="scroll"><table class="table compact"><thead><tr><th>โพสต์</th><th>วันที่</th>' +
       cols.map(function (c) { return '<th class="num">' + c[1] + "</th>"; }).join("") + "</tr></thead><tbody>" +
