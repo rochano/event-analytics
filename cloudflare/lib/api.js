@@ -13,6 +13,7 @@ import { daysRange, previous } from "./time.js";
 import { addUsage, forgetUsage, monthOf, overQuota } from "./usage.js";
 import { ACCOUNTS_SCHEMA } from "./accounts.js";
 import * as google from "./google.js";
+import * as youtube from "./youtube.js";
 
 const json = (status, body, headers = {}) =>
   new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json", ...headers } });
@@ -123,6 +124,7 @@ export async function handleApi(request, env, now = Date.now(), waitUntil = (p) 
   const route = url.pathname.replace(/^\/api\/?/, "").replace(/\/$/, "");
   if (route === "admin" || route.startsWith("admin/")) return handleAdmin(request, env, route.slice(6), now);
   if (route.startsWith("account/")) return handleAccount(request, env, route.slice(8), now);
+  if (route === "youtube/callback") return youtubeCallback(request, env, now);
   const key = request.headers.get("X-Read-Key") || url.searchParams.get("key") || "";
   const proj = key ? await byReadKey(env, key) : null;
   if (!proj) return json(401, { error: "invalid read key" });
@@ -132,6 +134,7 @@ export async function handleApi(request, env, now = Date.now(), waitUntil = (p) 
     return json(200, { app_id: proj.appId, name: proj.name, write_key: proj.writeKey, collector_url: url.origin, timezone: tzLabel(off) });
   }
   if (route === "google" || route === "google/sync") return handleGoogle(request, env, route, proj, off, now, waitUntil);
+  if (route === "youtube" || route === "youtube/sync") return handleYouTube(request, env, route, proj, off, now, waitUntil);
   if (!TTL[route]) return json(404, { error: "not found" });
 
   const q = new URLSearchParams(url.searchParams);
@@ -259,6 +262,57 @@ async function handleGoogle(request, env, route, proj, off, now, waitUntil) {
   }
 }
 
+// ---- YouTube (read key) ----------------------------------------------------------
+
+// GET /api/youtube?days=N: stored channel numbers, and a sync in the
+// background when one is due. POST /api/youtube/sync: sync now (at most every
+// 10 minutes, or right away while the first sync has not finished).
+async function handleYouTube(request, env, route, proj, off, now, waitUntil) {
+  try {
+    const d = db(env);
+    await youtube.ensureYouTube(d);
+    const link = await youtube.getLink(d, proj.appId);
+    const canSync = !!youtube.oauthClient(env);
+    if (route === "youtube/sync") {
+      if (request.method !== "POST") return json(405, { error: "use POST" });
+      let after = link;
+      if (canSync && link && (!link.synced_at || youtube.due(link, now, youtube.MANUAL_EVERY_MS))) after = await youtube.syncProject(env, proj.appId, now);
+      return json(200, { data: youtube.statusOf(env, after, now) });
+    }
+    const q = new URL(request.url).searchParams;
+    const days = intParam(q, "days", 30, 1, 400, "days must be 1..400");
+    if (canSync && link && link.synced_at && youtube.due(link, now)) {
+      waitUntil(youtube.syncProject(env, proj.appId, now).catch((e) => console.error("youtube sync failed", e && e.message)));
+    }
+    return json(200, { data: await youtube.report(env, proj.appId, daysRange(now, days, off), off, now), computed_at: new Date(now).toISOString() });
+  } catch (e) {
+    if (e instanceof BadRequest) return json(400, { error: e.message });
+    if (e instanceof youtube.YouTubeError) return json(e.status, { error: e.message });
+    console.error("youtube failed", e && e.message);
+    return json(500, { error: "query failed" });
+  }
+}
+
+// GET /api/youtube/callback: Google sends the channel owner back here after
+// they allow access. The signed state says which project to link.
+async function youtubeCallback(request, env, now) {
+  const url = new URL(request.url);
+  const back = (q) => new Response(null, { status: 302, headers: { Location: "/admin.html?" + new URLSearchParams(q) + "#youtube", "Cache-Control": "no-store" } });
+  if (url.searchParams.get("error")) return back({ youtube_error: "ไม่ได้อนุญาตให้เข้าถึงช่อง (" + url.searchParams.get("error") + ")" });
+  try {
+    db(env);
+    await youtube.ensureYouTube(env.DB);
+    const r = await youtube.finishConnect(env, url.origin, url.searchParams.get("code") || "", url.searchParams.get("state") || "", now);
+    try {
+      await youtube.syncProject(env, r.appId, now);
+    } catch {}
+    return back({ youtube: "ok", channel: r.title });
+  } catch (e) {
+    console.error("youtube connect failed", e && e.message);
+    return back({ youtube_error: e instanceof youtube.YouTubeError ? e.message : "เชื่อมช่องไม่สำเร็จ" });
+  }
+}
+
 function clearCache(appId) {
   for (const k of cache.keys()) if (k.startsWith(appId + "|")) cache.delete(k);
 }
@@ -322,6 +376,33 @@ async function handleAdmin(request, env, sub, now = Date.now()) {
       }
       return json(200, { data: { synced: done } });
     }
+    if (sub === "youtube" && request.method === "GET") {
+      const links = new Map((await youtube.allLinks(db(env))).map((l) => [l.app_id, l]));
+      const projects = await allProjects(env);
+      return json(200, { data: {
+        ready: !!youtube.oauthClient(env),
+        redirect_uri: youtube.redirectUri(new URL(request.url).origin),
+        projects: projects.map((p) => ({ app_id: p.appId, name: p.name || "", ...youtube.statusOf(env, links.get(p.appId), now) })),
+      } });
+    }
+    const my = /^youtube\/(\d+)(\/connect|\/sync)?$/.exec(sub);
+    if (my) {
+      const appId = Number(my[1]);
+      if (!(await allProjects(env)).some((p) => p.appId === appId)) throw new AdminError(404, "ไม่พบโปรเจกต์");
+      await youtube.ensureYouTube(db(env));
+      if (my[2] === "/connect" && request.method === "POST") {
+        return json(200, { data: { url: await youtube.authUrl(env, new URL(request.url).origin, appId, now) } });
+      }
+      if (my[2] === "/sync" && request.method === "POST") {
+        const link = await youtube.syncProject(env, appId, now);
+        if (!link) throw new AdminError(404, "โปรเจกต์นี้ยังไม่ได้เชื่อม YouTube");
+        return json(200, { data: { app_id: appId, ...youtube.statusOf(env, link, now) } });
+      }
+      if (!my[2] && request.method === "DELETE") {
+        await youtube.unlink(env, appId);
+        return json(200, { data: { app_id: appId, ...youtube.statusOf(env, null, now) } });
+      }
+    }
     if (sub === "users" && request.method === "GET") {
       const d = db(env);
       await d.batch(ACCOUNTS_SCHEMA.map((q) => d.prepare(q)));
@@ -345,7 +426,7 @@ async function handleAdmin(request, env, sub, now = Date.now()) {
     }
     return json(404, { error: "not found" });
   } catch (e) {
-    if (e instanceof AdminError || e instanceof google.GoogleError || e.status) return json(e.status || 400, { error: e.message });
+    if (e instanceof AdminError || e instanceof google.GoogleError || e instanceof youtube.YouTubeError || e.status) return json(e.status || 400, { error: e.message });
     console.error("admin failed", e && e.message);
     return json(500, { error: "admin failed" });
   }

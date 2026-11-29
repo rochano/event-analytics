@@ -331,6 +331,72 @@
     }
   }
 
+  // ---- YouTube ----------------------------------------------------------------
+
+  var YT_SOURCES = {
+    YT_SEARCH: "ค้นหาใน YouTube", SUBSCRIBER: "หน้าแรก / ฟีดผู้ติดตาม", RELATED_VIDEO: "วิดีโอแนะนำ", SHORTS: "ฟีด Shorts",
+    YT_CHANNEL: "หน้าช่อง", YT_OTHER_PAGE: "หน้าอื่นใน YouTube", EXT_URL: "ลิงก์จากเว็บ/แอปอื่น", NO_LINK_OTHER: "เข้าตรง / ไม่ทราบ",
+    NO_LINK_EMBEDDED: "วิดีโอที่ฝังในเว็บ", PLAYLIST: "เพลย์ลิสต์", NOTIFICATION: "การแจ้งเตือน", END_SCREEN: "หน้าจอท้ายวิดีโอ",
+    ANNOTATION: "การ์ดในวิดีโอ", CAMPAIGN_CARD: "การ์ดแคมเปญ", ADVERTISING: "โฆษณา", PROMOTED: "โปรโมต", HASHTAGS: "แฮชแท็ก",
+    SOUND_PAGE: "หน้าเสียง", LIVE_REDIRECT: "ไลฟ์", VIDEO_REMIXES: "รีมิกซ์", PRODUCT_PAGE: "หน้าสินค้า", IMMERSIVE_LIVE: "ไลฟ์"
+  };
+
+  function loadYouTube(round) {
+    round = round || 0;
+    var d = state.days;
+    api("youtube?days=" + d).then(function (y) {
+      if (state.tab !== "youtube" || state.days !== d) return;
+      renderYouTube(y);
+      if (y.linked && !y.synced_at && !y.error && round < 3) {
+        $("#yt-status").textContent = "กำลังดึงข้อมูลจาก YouTube...";
+        apiPost("youtube/sync").then(function () { loadYouTube(round + 1); }).catch(function (e) { $("#yt-status").textContent = e.message; });
+      }
+    }).catch(function (e) {
+      $("#yt-report").classList.add("hidden");
+      $("#yt-body").innerHTML = '<p class="muted">' + esc(/not found/i.test(e.message) ? "รุ่นนี้ยังไม่รองรับ YouTube" : e.message) + "</p>";
+    });
+  }
+
+  function renderYouTube(y) {
+    $("#yt-report").classList.toggle("hidden", !y.totals);
+    if (!y.linked) {
+      $("#yt-title").textContent = "YouTube";
+      $("#yt-status").textContent = "ยังไม่ได้เชื่อม";
+      $("#yt-body").innerHTML = "<p>เชื่อมช่อง YouTube เพื่อดูยอดวิว เวลาดู ผู้ติดตาม และคนดูมาจากไหน ในที่เดียวกับข้อมูลเกม</p>" +
+        (y.ready ? '<p>ผู้ดูแลกด <strong>เชื่อมช่อง</strong> ในหน้า <a href="admin.html#youtube">จัดการโปรเจกต์</a> แล้วล็อกอินด้วยบัญชี Google ของช่อง</p>' :
+          '<p class="muted">ผู้ดูแลระบบยังไม่ได้ตั้ง Google OAuth client</p>');
+      return;
+    }
+    $("#yt-title").textContent = "YouTube · " + (y.title || y.channel_id);
+    $("#yt-status").textContent = y.syncing ? "กำลังดึงข้อมูล..." : y.synced_at ? "อัปเดต " + when(y.synced_at) : "";
+    $("#yt-body").innerHTML = '<div class="kpis inner-kpis">' + [
+      ["ผู้ติดตามทั้งหมด", fmt(y.subscribers)], ["ยอดวิวทั้งหมด", fmt(y.views)], ["วิดีโอ", fmt(y.videos)]
+    ].map(function (k) { return '<div class="kpi"><span class="label">' + k[0] + '</span><span class="value">' + k[1] + "</span></div>"; }).join("") + "</div>" +
+      (y.error ? '<p class="msg err">' + esc(y.error) + "</p>" : "");
+    if (!y.totals) return;
+    var t = y.totals, p = y.previous;
+    var net = t.subs_gained - t.subs_lost;
+    $("#yt-kpis").innerHTML = [
+      ["ยอดวิว", fmt(t.views), delta(t.views, p.views, true)],
+      ["เวลาดู (ชั่วโมง)", fmt(t.minutes / 60), delta(t.minutes, p.minutes, true)],
+      ["ผู้ติดตามสุทธิ", (net > 0 ? "+" : "") + fmt(net), '<span class="delta muted">+' + fmt(t.subs_gained) + " / −" + fmt(t.subs_lost) + "</span>"],
+      ["ไลก์ · คอมเมนต์ · แชร์", fmt(t.likes) + " · " + fmt(t.comments) + " · " + fmt(t.shares), delta(t.likes + t.comments + t.shares, p.likes + p.comments + p.shares, true)]
+    ].map(function (k) { return '<div class="kpi"><span class="label">' + k[0] + '</span><span class="value">' + k[1] + "</span>" + k[2] + "</div>"; }).join("");
+    $("#yt-range").textContent = y.from && y.to ? y.from + " ถึง " + y.to + " (YouTube ช้ากว่าจริง 2-3 วัน)" : "";
+    $("#yt-trend").innerHTML = lineChart(y.trend.map(function (x) { return x.views; }), y.trend.map(function (x) { return x.t; }));
+    $("#yt-sources").innerHTML = '<thead><tr><th>ช่องทาง</th><th class="num">วิว</th><th class="num">เทียบก่อน</th><th class="num">ชั่วโมงดู</th></tr></thead><tbody>' +
+      (y.sources.map(function (s) {
+        return "<tr><td>" + esc(YT_SOURCES[s.source] || s.source) + '</td><td class="num">' + fmt(s.views) + '</td><td class="num">' + chg(s.views, s.previous) +
+          '</td><td class="num">' + (s.minutes / 60).toFixed(1) + "</td></tr>";
+      }).join("") || '<tr><td colspan="4" class="muted">ยังไม่มีข้อมูล</td></tr>') + "</tbody>";
+    $("#yt-top-days").textContent = y.top_days + " วันล่าสุด";
+    $("#yt-top").innerHTML = '<thead><tr><th>วิดีโอ</th><th class="num">วิว</th><th class="num">ชั่วโมงดู</th><th class="num">ไลก์</th></tr></thead><tbody>' +
+      (y.top.map(function (v) {
+        return '<tr><td><a href="https://youtu.be/' + encodeURIComponent(v.id) + '" target="_blank" rel="noopener">' + esc(v.title || v.id) + '</a></td><td class="num">' +
+          fmt(v.views) + '</td><td class="num">' + (v.minutes / 60).toFixed(1) + '</td><td class="num">' + fmt(v.likes) + "</td></tr>";
+      }).join("") || '<tr><td colspan="4" class="muted">ยังไม่มีข้อมูล</td></tr>') + "</tbody>";
+  }
+
   function loadSEO() {
     var d = state.days;
     api("seo?days=" + d).then(function (r) {
@@ -557,6 +623,7 @@
     clearInterval(state.liveTimer);
     if (state.tab === "overview") { loadOverview(); loadInsights(); }
     if (state.tab === "seo") loadSEO();
+    if (state.tab === "youtube") loadYouTube();
     if (state.tab === "funnel") loadFunnel();
     if (state.tab === "retention") loadRetention();
     if (state.tab === "live") { loadLive(); state.liveTimer = setInterval(loadLive, 5000); }
