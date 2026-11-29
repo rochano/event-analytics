@@ -56,6 +56,12 @@
       <p class="muted">ข้อมูลดึงเข้ามาวันละหลายรอบ แล้วแสดงในแท็บ SEO ของ dashboard <a href="https://github.com/rochano/event-analytics/blob/main/docs/google-search-console.md" target="_blank" rel="noopener">วิธีตั้งค่า</a></p>
       <div id="g-list" style="margin-top:12px"></div>
     </div>
+    <div class="card" id="youtube">
+      <div class="card-head"><h2>เชื่อมช่อง YouTube</h2><span class="muted" id="yt-setup"></span></div>
+      <p class="muted">เจ้าของช่องกด "เชื่อมช่อง" แล้วล็อกอิน Google เลือกช่อง ข้อมูลดึงเข้ามาวันละหลายรอบ แล้วแสดงในแท็บ YouTube ของ dashboard</p>
+      <p class="msg" id="yt-msg"></p>
+      <div id="yt-list" style="margin-top:12px"></div>
+    </div>
     <div class="card">
       <div class="card-head"><h2>ลูกค้าที่สมัครใช้งาน</h2><span class="muted" id="users-month"></span></div>
       <div class="scroll" style="margin-top:12px"><table class="table compact">
@@ -182,8 +188,54 @@
     api("POST", "google/" + f.getAttribute("data-gid") + "/sync").then(loadGoogle)
       .catch(function (err) { msg.innerHTML = '<span class="msg err">' + esc(err.message) + "</span>"; });
   });
+  function ytStatus(p) {
+    if (!p.linked) return '<span class="muted">ยังไม่ได้เชื่อม</span>';
+    if (p.error) return '<span class="msg err">' + esc(p.error) + "</span>";
+    return '<span class="msg ok">ใช้งานได้ · ' + Number(p.subscribers).toLocaleString("th-TH") + " ผู้ติดตาม" +
+      (p.synced_at ? " · อัปเดต " + esc(new Date(p.synced_at).toLocaleString("th-TH")) : "") + "</span>";
+  }
+  function loadYouTube() {
+    return api("GET", "youtube").then(function (d) {
+      $("#yt-setup").innerHTML = d.ready ? "" : '<span class="msg err">ยังไม่ได้ตั้ง GOOGLE_OAUTH_CLIENT_ID / GOOGLE_OAUTH_CLIENT_SECRET</span>';
+      $("#yt-list").innerHTML = d.projects.map(function (p) {
+        return '<div class="proj" data-yid="' + p.app_id + '">' +
+          '<div class="proj-head"><strong>' + esc(p.name || ("โปรเจกต์ " + p.app_id)) + '</strong><span class="badge">#' + p.app_id + "</span></div>" +
+          '<div class="row wrap-row" style="align-items:center">' +
+            (p.linked ? '<span>ช่อง: <strong>' + esc(p.title || p.channel_id) + "</strong></span>" : "") +
+            '<button class="' + (p.linked ? "ghost" : "primary") + '" type="button" data-yconnect' + (d.ready ? "" : " disabled") + ">" + (p.linked ? "เชื่อมช่องใหม่" : "เชื่อมช่อง") + "</button>" +
+            (p.linked ? '<button class="ghost" type="button" data-ysync>ดึงตอนนี้</button><button class="ghost" type="button" data-yunlink>ยกเลิกการเชื่อม</button>' : "") +
+          "</div><p class=\"msg\" data-ymsg>" + ytStatus(p) + "</p></div>";
+      }).join("") || '<p class="muted">ยังไม่มีโปรเจกต์</p>';
+    });
+  }
+  $("#yt-list").addEventListener("click", function (e) {
+    var b = e.target.closest("button");
+    if (!b) return;
+    var box = b.closest("[data-yid]");
+    var id = box.getAttribute("data-yid");
+    var msg = box.querySelector("[data-ymsg]");
+    var fail = function (err) { msg.innerHTML = '<span class="msg err">' + esc(err.message) + "</span>"; };
+    if (b.hasAttribute("data-yconnect")) {
+      msg.innerHTML = '<span class="muted">กำลังไปหน้า Google...</span>';
+      api("POST", "youtube/" + id + "/connect").then(function (d) { location.href = d.url; }).catch(fail);
+    } else if (b.hasAttribute("data-ysync")) {
+      msg.innerHTML = '<span class="muted">กำลังดึง...</span>';
+      api("POST", "youtube/" + id + "/sync").then(loadYouTube).catch(fail);
+    } else if (b.hasAttribute("data-yunlink")) {
+      if (!window.confirm("ยกเลิกการเชื่อมช่องนี้ และลบข้อมูล YouTube ที่ดึงมาแล้ว?")) return;
+      api("DELETE", "youtube/" + id).then(loadYouTube).catch(fail);
+    }
+  });
+  (function () {
+    var q = new URLSearchParams(location.search);
+    var m = $("#yt-msg");
+    if (q.get("youtube") === "ok") { m.className = "msg ok"; m.textContent = "เชื่อมช่อง " + (q.get("channel") || "") + " สำเร็จ"; }
+    if (q.get("youtube_error")) { m.className = "msg err"; m.textContent = q.get("youtube_error"); }
+    if (q.get("youtube") || q.get("youtube_error")) history.replaceState(null, "", location.pathname + "#youtube");
+  })();
   function load() {
     loadUsers().catch(function () {});
+    loadYouTube().catch(function (e) { $("#yt-list").innerHTML = '<p class="msg err">' + esc(e.message) + "</p>"; });
     loadGoogle().catch(function (e) { $("#g-list").innerHTML = '<p class="msg err">' + esc(e.message) + "</p>"; });
     return api("GET", "projects").then(function (list) {
       $("#login").classList.add("hidden");

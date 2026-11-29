@@ -29,6 +29,7 @@
   <nav class="wrap tabs" aria-label="เมนูรายงาน">
     <button type="button" data-tab="overview" class="on">ภาพรวม</button>
     <button type="button" data-tab="seo">SEO</button>
+    <button type="button" data-tab="youtube">YouTube</button>
     <button type="button" data-tab="funnel">Funnel</button>
     <button type="button" data-tab="retention">Retention</button>
     <button type="button" data-tab="live">เหตุการณ์สด</button>
@@ -114,6 +115,24 @@
         <li>ลงลิงก์เกมในที่ที่ AI ชอบอ้างอิง เช่น itch.io, Reddit, Pantip, YouTube และกลุ่ม Facebook</li>
         <li>ดูแท็บนี้ทุกสัปดาห์: Organic Search และ AI ควรค่อย ๆ เพิ่มขึ้น และ LCP บนมือถือควรต่ำกว่า 2.5 วินาที</li>
       </ul>
+    </div>
+  </section>
+
+  <section id="tab-youtube" class="tab hidden">
+    <div class="card">
+      <div class="card-head"><h2 id="yt-title">YouTube</h2><span class="muted" id="yt-status"></span></div>
+      <div id="yt-body"><p class="muted">กำลังโหลด...</p></div>
+    </div>
+    <div id="yt-report" class="hidden">
+      <div class="kpis" id="yt-kpis"></div>
+      <div class="card">
+        <div class="card-head"><h2>ยอดวิวรายวัน</h2><span class="muted" id="yt-range"></span></div>
+        <div id="yt-trend" class="chart"></div>
+      </div>
+      <div class="grid2">
+        <div class="card"><h2>คนดูมาจากไหน</h2><div class="scroll"><table class="table compact" id="yt-sources"></table></div></div>
+        <div class="card"><div class="card-head"><h2>วิดีโอยอดนิยม</h2><span class="muted" id="yt-top-days"></span></div><div class="scroll"><table class="table compact" id="yt-top"></table></div></div>
+      </div>
     </div>
   </section>
 
