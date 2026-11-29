@@ -58,6 +58,9 @@ function fakeMeta(opts = {}) {
         if (metrics.includes("page_views_total")) return fail(400, 100, "(#100) The value must be a valid insights metric");
         return ok({ data: metrics.map((name) => ({ name, period: "day", values: series(q, name === "page_media_view" ? 40 : 2) })) });
       }
+      if (path === `/${pageId}/posts` && opts.noUserContent && q.get("fields").includes("reactions")) {
+        return fail(400, 10, "(#10) This endpoint requires the 'pages_read_user_content' permission");
+      }
       if (path === `/${pageId}/posts`) {
         return ok({ data: [{ id: "111_1", message: "Pawn EP.1", created_time: "2026-11-20T10:00:00+0000", permalink_url: "https://facebook.com/1",
           shares: { count: 3 }, reactions: { summary: { total_count: 12 } }, comments: { summary: { total_count: 4 } } }] });
@@ -220,4 +223,18 @@ test("facebook: a business-owned Page missing from /me/accounts is found from th
   r = await call(e, "GET", "social?days=30", { now });
   assert.equal(r.data.facebook.name, "Chess Game TH");
   assert.equal(r.data.facebook.error, "");
+});
+
+test("facebook: without pages_read_user_content posts still list and insights still sync", async (t) => {
+  const now = Date.parse("2026-11-29T09:00:00Z");
+  t.mock.method(globalThis, "fetch", fakeMeta({ noUserContent: true }).fetchFn);
+  const e = env();
+  await connect(e, "facebook", "fcode", now);
+  const r = await call(e, "GET", "social?days=30", { now });
+  const f = r.data.facebook;
+  assert.equal(f.error, "");
+  assert.equal(f.totals.page_media_view, 1200);
+  assert.equal(f.posts.length, 1);
+  assert.equal(f.posts[0].shares, 3);
+  assert.equal(f.posts_note, "no_reactions");
 });
