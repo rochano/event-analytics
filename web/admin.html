@@ -251,7 +251,6 @@
       var miss = [];
       if (!d.ready.facebook) miss.push("META_APP_ID / META_APP_SECRET");
       if (!d.ready.threads) miss.push("THREADS_APP_ID / THREADS_APP_SECRET");
-      if (!d.ready.instagram) miss.push("INSTAGRAM_APP_ID / INSTAGRAM_APP_SECRET");
       if (!d.ready.tiktok) miss.push("TIKTOK_CLIENT_KEY / TIKTOK_CLIENT_SECRET");
       $("#so-setup").innerHTML = miss.length ? '<span class="msg err">ยังไม่ได้ตั้ง ' + miss.join(", ") + "</span>" : "";
       $("#so-list").innerHTML = d.projects.map(function (p) {
