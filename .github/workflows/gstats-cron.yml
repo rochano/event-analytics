@@ -1,0 +1,30 @@
+# Pulls fresh numbers into gstats once a day, so Search Console, GA4, YouTube,
+# Facebook, Threads and TikTok are recorded even when nobody opens the
+# dashboard. Free: a public repo's Actions minutes cost nothing, and this job
+# runs for well under a minute. Change GSTATS_URL if gstats moves.
+name: gstats daily sync
+
+on:
+  schedule:
+    - cron: "0 23 * * *" # 06:00 Bangkok time
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GSTATS_URL: https://gstats.pages.dev
+    steps:
+      - name: Sync every source that is due
+        run: |
+          for i in $(seq 1 25); do
+            out=$(curl -sS -X POST --max-time 60 "$GSTATS_URL/api/cron" || echo '{}')
+            echo "$out"
+            done=$(echo "$out" | jq -r '.data.done // empty')
+            left=$(echo "$out" | jq -r '.data.remaining // 0')
+            if [ -z "$done" ] || [ "$left" = "0" ]; then break; fi
+            sleep 2
+          done

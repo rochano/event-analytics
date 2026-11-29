@@ -85,6 +85,8 @@ Dashboard และ SDK เป็นตัวเดียวกับเวอ�
 | `META_CONFIG_ID` | Variable | Configuration ID ของ Facebook Login for Business (ถ้าแอปใช้ Login for Business) |
 | `THREADS_APP_ID` | Secret | Threads app ID (อยู่ในแอป Meta เดียวกัน แต่เป็นคนละเลข) |
 | `THREADS_APP_SECRET` | Secret | Threads app secret |
+| `TIKTOK_CLIENT_KEY` | Secret | Client key ของแอปใน TikTok for Developers (ดู [social.md](social.md)) |
+| `TIKTOK_CLIENT_SECRET` | Secret | Client secret ของแอป TikTok |
 
 - **`/account.html`** ลูกค้าสมัครด้วยอีเมลและรหัสผ่าน สร้างโปรเจกต์ (สูงสุด 10) ได้ key และโค้ดพร้อมใช้ เห็นเฉพาะโปรเจกต์ของตัวเอง และดูว่าใช้ event ไปเท่าไรในเดือนนี้
 - **`/admin.html`** ผู้ดูแลเห็นทุกโปรเจกต์ เพิ่มโปรเจกต์ที่ไม่มีโควตา (สำหรับเกมของคุณเอง) และเปลี่ยนโควตาของลูกค้าแต่ละคน เช่นหลังลูกค้าจ่ายเงิน

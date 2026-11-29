@@ -126,7 +126,8 @@ export async function handleApi(request, env, now = Date.now(), waitUntil = (p) 
   if (route === "admin" || route.startsWith("admin/")) return handleAdmin(request, env, route.slice(6), now);
   if (route.startsWith("account/")) return handleAccount(request, env, route.slice(8), now);
   if (route === "youtube/callback") return youtubeCallback(request, env, now);
-  const sc = /^social\/(facebook|threads)\/callback$/.exec(route);
+  if (route === "cron") return handleCron(request, env, now);
+  const sc = /^social\/(facebook|threads|tiktok)\/callback$/.exec(route);
   if (sc) return socialCallback(request, env, sc[1], now);
   const key = request.headers.get("X-Read-Key") || url.searchParams.get("key") || "";
   const proj = key ? await byReadKey(env, key) : null;
@@ -232,6 +233,54 @@ async function compute(route, q, d, appId, off, now) {
     }
   }
   throw new BadRequest("unknown route");
+}
+
+// ---- Daily auto sync (no key) ----------------------------------------------------
+
+// POST /api/cron: an outside scheduler (the GitHub Actions workflow in
+// .github/workflows/gstats-cron.yml) calls this so the numbers are pulled every
+// day even when nobody opens the dashboard. Each call runs at most one sync
+// that is due (same 6-hour rule as opening a tab), so it is safe to leave
+// public: calling it more often does nothing extra. It returns how many jobs
+// are still due so the caller knows to call again.
+export async function cronJobs(env, now) {
+  const d = db(env);
+  const jobs = [];
+  const sa = google.serviceAccount(env);
+  if (sa && !sa.error) {
+    for (const l of await google.allLinks(d)) if (google.due(l, now)) jobs.push({ name: `google #${l.app_id}`, at: l.synced_at, run: () => google.syncProject(env, l.app_id, now) });
+  }
+  if (youtube.oauthClient(env)) {
+    for (const l of await youtube.allLinks(d)) if (youtube.due(l, now)) jobs.push({ name: `youtube #${l.app_id}`, at: l.synced_at, run: () => youtube.syncProject(env, l.app_id, now) });
+  }
+  for (const l of await social.allLinks(d)) {
+    if (social.client(env, l.provider) && social.due(l, now)) jobs.push({ name: `${l.provider} #${l.app_id}`, at: l.synced_at, run: () => social.syncProject(env, l.app_id, l.provider, now) });
+  }
+  // A link that has never synced and keeps failing stays due; run it last so
+  // it cannot block the others.
+  return jobs.sort((a, b) => (a.at ? 0 : 1) - (b.at ? 0 : 1));
+}
+
+async function handleCron(request, env, now) {
+  if (request.method !== "POST") return json(405, { error: "use POST" });
+  try {
+    const jobs = await cronJobs(env, now);
+    const job = jobs[0];
+    let error = "";
+    if (job) {
+      try {
+        const link = await job.run();
+        error = link?.error || "";
+        if (job.name.startsWith("google")) clearCache(link?.app_id);
+      } catch (e) {
+        error = (e && e.message) || "sync failed";
+      }
+    }
+    return json(200, { data: { done: job ? job.name : null, error, remaining: Math.max(0, jobs.length - 1) } });
+  } catch (e) {
+    console.error("cron failed", e && e.message);
+    return json(500, { error: "cron failed" });
+  }
 }
 
 // ---- Google Search Console and GA4 (read key) ---------------------------------
@@ -483,7 +532,7 @@ async function handleAdmin(request, env, sub, now = Date.now()) {
         projects: rows,
       } });
     }
-    const ms = /^social\/(facebook|threads)\/(\d+)(\/connect|\/sync|\/page)?$/.exec(sub);
+    const ms = /^social\/(facebook|threads|tiktok)\/(\d+)(\/connect|\/sync|\/page)?$/.exec(sub);
     if (ms) {
       const provider = ms[1];
       const appId = Number(ms[2]);

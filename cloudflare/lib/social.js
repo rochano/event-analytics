@@ -6,8 +6,14 @@
 //             latest posts with reactions, comments and shares
 //   threads:  followers, daily views, likes/replies/reposts/quotes for the
 //             last 7, 28 and 90 days, and the latest posts with their numbers
+//   tiktok:   followers, total likes, video count and the latest videos with
+//             views, likes, comments and shares. TikTok only gives running
+//             totals, so each sync keeps that day's totals and the report
+//             works out the daily gain from one day to the next.
 // Page tokens made from a long-lived user token do not expire. Threads tokens
 // last 60 days, so every sync refreshes one that is more than 7 days old.
+// TikTok access tokens last 24 hours and are refreshed with the refresh token
+// (365 days, renewed on every refresh).
 // Data is pulled into D1 like youtube.js: a sync runs when someone opens the
 // Social tab (at most every SYNC_EVERY_MS) or presses "sync now".
 import { DAY, localDay, localMidnight } from "./time.js";
@@ -35,7 +41,7 @@ export const SOCIAL_SCHEMA = [
   ) WITHOUT ROWID`,
 ];
 
-export const PROVIDERS = ["facebook", "threads"];
+export const PROVIDERS = ["facebook", "threads", "tiktok"];
 export const SYNC_EVERY_MS = 6 * 3600_000;
 export const MANUAL_EVERY_MS = 10 * 60_000;
 const LOCK_MS = 2 * 60_000;
@@ -45,6 +51,11 @@ const WINDOWS = [7, 28, 90];
 const REFRESH_AFTER_MS = 7 * DAY;
 const GRAPH = "https://graph.facebook.com/v25.0";
 const THREADS = "https://graph.threads.net/v1.0";
+const TIKTOK = "https://open.tiktokapis.com/v2";
+const TIKTOK_SCOPES = "user.info.basic,user.info.profile,user.info.stats,video.list";
+const TIKTOK_PAGES = 5; // 20 videos per page
+// Running totals kept once a day; the report turns them into daily gains.
+export const TIKTOK_TOTALS = ["followers", "likes", "videos", "views"];
 // Page metrics with period=day. Meta retires metrics from time to time, so
 // each one that Meta rejects is skipped instead of failing the sync.
 export const FB_METRICS = [
@@ -69,7 +80,8 @@ export class SocialError extends Error {
 }
 
 export function client(env, provider) {
-  const [idKey, secretKey] = provider === "threads" ? ["THREADS_APP_ID", "THREADS_APP_SECRET"] : ["META_APP_ID", "META_APP_SECRET"];
+  const [idKey, secretKey] = provider === "threads" ? ["THREADS_APP_ID", "THREADS_APP_SECRET"]
+    : provider === "tiktok" ? ["TIKTOK_CLIENT_KEY", "TIKTOK_CLIENT_SECRET"] : ["META_APP_ID", "META_APP_SECRET"];
   const id = String(env[idKey] || "").trim();
   const secret = String(env[secretKey] || "").trim();
   return id && secret ? { id, secret } : null;
@@ -78,9 +90,8 @@ export function client(env, provider) {
 const needClient = (env, provider) => {
   const c = client(env, provider);
   if (!c) {
-    throw new SocialError(503, provider === "threads"
-      ? "ยังไม่ได้ตั้ง THREADS_APP_ID และ THREADS_APP_SECRET ใน Cloudflare"
-      : "ยังไม่ได้ตั้ง META_APP_ID และ META_APP_SECRET ใน Cloudflare");
+    const keys = { threads: "THREADS_APP_ID และ THREADS_APP_SECRET", tiktok: "TIKTOK_CLIENT_KEY และ TIKTOK_CLIENT_SECRET" }[provider] || "META_APP_ID และ META_APP_SECRET";
+    throw new SocialError(503, `ยังไม่ได้ตั้ง ${keys} ใน Cloudflare`);
   }
   return c;
 };
@@ -90,6 +101,11 @@ export const redirectUri = (origin, provider) => `${origin}/api/social/${provide
 export async function authUrl(env, origin, provider, appId, now = Date.now()) {
   const c = needClient(env, provider);
   const state = await makeState(String(env.ADMIN_KEY).trim(), appId, now);
+  if (provider === "tiktok") {
+    return "https://www.tiktok.com/v2/auth/authorize/?" + new URLSearchParams({
+      client_key: c.id, redirect_uri: redirectUri(origin, provider), scope: TIKTOK_SCOPES, response_type: "code", state,
+    });
+  }
   if (provider === "threads") {
     return "https://threads.net/oauth/authorize?" + new URLSearchParams({
       client_id: c.id, redirect_uri: redirectUri(origin, provider), scope: THREADS_SCOPES, response_type: "code", state,
@@ -124,6 +140,44 @@ function explain(e) {
   if (e.code === 10 || e.code === 200 || e.code === 283) return `ไม่มีสิทธิ์อ่านข้อมูลนี้ ลองกด "เชื่อมใหม่" แล้วอนุญาตทุกข้อ: ${msg}`;
   if (e.code === 4 || e.code === 17 || e.code === 32 || e.code === 613) return "Meta จำกัดจำนวนครั้ง รอสักครู่แล้วลองใหม่";
   return `Meta ตอบ: ${msg}`;
+}
+
+// ---- TikTok calls ----------------------------------------------------------------
+
+async function tiktokJSON(url, init) {
+  const res = await fetch(url, init);
+  const j = await res.json().catch(() => ({}));
+  const e = j.error || {};
+  // OAuth errors come back as { error: "invalid_grant", error_description }.
+  const code = typeof j.error === "string" ? j.error : e.code;
+  if (!res.ok || (code && code !== "ok")) {
+    const msg = j.error_description || e.message || code || "unknown error";
+    let text = `TikTok ตอบ: ${msg}`;
+    if (/access_token_invalid|invalid_grant|token/i.test(code || "")) text = `สิทธิ์หมดอายุหรือถูกยกเลิก กด "เชื่อมใหม่" ในหน้า admin: ${msg}`;
+    else if (/scope_not_authorized|scope_permission_missed/.test(code || "")) text = `ไม่มีสิทธิ์อ่านข้อมูลนี้ กด "เชื่อมใหม่" แล้วอนุญาตทุกข้อ: ${msg}`;
+    else if (/rate_limit/.test(code || "")) text = "TikTok จำกัดจำนวนครั้ง รอสักครู่แล้วลองใหม่";
+    const err = new SocialError(res.status >= 400 ? res.status : 502, text);
+    err.code = code;
+    throw err;
+  }
+  return j;
+}
+
+function tiktokToken(c, params) {
+  return tiktokJSON(`${TIKTOK}/oauth/token/`, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ client_key: c.id, client_secret: c.secret, ...params }),
+  });
+}
+
+// The token column holds sealed JSON: { access, refresh, exp }.
+const tiktokSeal = (c, t, now) => seal(c.secret, JSON.stringify({ access: t.access_token, refresh: t.refresh_token, exp: now + (Number(t.expires_in) || 86400) * 1000 }));
+
+async function tiktokUser(access) {
+  const fields = "open_id,display_name,username,follower_count,likes_count,video_count";
+  const j = await tiktokJSON(`${TIKTOK}/user/info/?fields=${fields}`, { headers: { Authorization: `Bearer ${access}` } });
+  return j.data?.user || {};
 }
 
 const q = (o) => new URLSearchParams(o).toString();
@@ -180,6 +234,16 @@ export async function finishConnect(env, origin, provider, code, state, now = Da
   const db = env.DB;
   await ensureSocial(db);
   const redirect = redirectUri(origin, provider);
+
+  if (provider === "tiktok") {
+    const t = await tiktokToken(c, { code, grant_type: "authorization_code", redirect_uri: redirect });
+    const u = await tiktokUser(t.access_token);
+    const name = u.username ? "@" + u.username : u.display_name || "";
+    await saveLink(db, appId, provider, {
+      account_id: String(t.open_id || u.open_id || ""), name, token: await tiktokSeal(c, t, now), token_at: now, followers: u.follower_count || 0,
+    });
+    return { appId, name };
+  }
 
   if (provider === "threads") {
     const short = await metaJSON("https://graph.threads.net/oauth/access_token", {
@@ -370,6 +434,53 @@ async function refreshThreads(c, link, token, now) {
   return j.access_token ? { token: j.access_token, sealed: await seal(c.secret, j.access_token) } : null;
 }
 
+// syncTikTok returns today's running totals and the latest videos. A token
+// that is about to expire is refreshed first (set.token is updated).
+async function syncTikTok(c, raw, set, now, today) {
+  let t;
+  try {
+    t = JSON.parse(raw);
+  } catch {
+    throw new SocialError(401, "อ่าน token ไม่ได้ กด \"เชื่อมใหม่\" ในหน้า admin");
+  }
+  if (!t.access || now > t.exp - 10 * 60_000) {
+    const r = await tiktokToken(c, { grant_type: "refresh_token", refresh_token: t.refresh });
+    if (!r.refresh_token) r.refresh_token = t.refresh;
+    set.token = await tiktokSeal(c, r, now);
+    set.token_at = now;
+    t = { access: r.access_token };
+  }
+  const u = await tiktokUser(t.access);
+  const fields = "id,title,video_description,create_time,share_url,view_count,like_count,comment_count,share_count";
+  const videos = [];
+  let cursor;
+  for (let i = 0; i < TIKTOK_PAGES; i++) {
+    const j = await tiktokJSON(`${TIKTOK}/video/list/?fields=${fields}`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${t.access}`, "Content-Type": "application/json" },
+      body: JSON.stringify(cursor ? { max_count: 20, cursor } : { max_count: 20 }),
+    });
+    videos.push(...(j.data?.videos || []));
+    if (!j.data?.has_more) break;
+    cursor = j.data.cursor;
+  }
+  const views = videos.reduce((a, v) => a + (Number(v.view_count) || 0), 0);
+  const totals = { followers: u.follower_count || 0, likes: u.likes_count || 0, videos: u.video_count || 0, views };
+  return {
+    name: u.username ? "@" + u.username : u.display_name || set.name,
+    followers: totals.followers,
+    rows: TIKTOK_TOTALS.map((m) => [today, m, totals[m]]),
+    extra: {
+      totals,
+      partial_views: videos.length < (u.video_count || 0),
+      posts: videos.slice(0, 10).map((v) => ({
+        id: v.id, text: String(v.title || v.video_description || "").slice(0, 200), at: v.create_time ? new Date(v.create_time * 1000).toISOString() : null,
+        url: v.share_url, views: v.view_count || 0, likes: v.like_count || 0, comments: v.comment_count || 0, shares: v.share_count || 0,
+      })),
+    },
+  };
+}
+
 export async function syncProject(env, appId, provider, now = Date.now()) {
   const db = env.DB;
   await ensureSocial(db);
@@ -391,7 +502,12 @@ export async function syncProject(env, appId, provider, now = Date.now()) {
       throw new SocialError(401, "อ่าน token ไม่ได้ (เปลี่ยน app secret?) กด \"เชื่อมใหม่\" ในหน้า admin");
     }
     let got;
-    if (provider === "threads") {
+    let span = [from, today];
+    if (provider === "tiktok") {
+      got = await syncTikTok(c, token, set, now, today);
+      set.name = got.name;
+      span = [today, today]; // keep earlier days' totals
+    } else if (provider === "threads") {
       const r = await refreshThreads(c, link, token, now);
       if (r) Object.assign(set, { token: r.sealed, token_at: now }), (token = r.token);
       got = await syncThreads(token, link, from, today, today);
@@ -402,7 +518,7 @@ export async function syncProject(env, appId, provider, now = Date.now()) {
     }
     set.followers = got.followers;
     set.extra = JSON.stringify(got.extra);
-    await replaceDaily(db, appId, provider, from, today, got.rows);
+    await replaceDaily(db, appId, provider, span[0], span[1], got.rows);
   } catch (e) {
     err = e.message || "sync failed";
   }
@@ -432,6 +548,7 @@ async function providerReport(env, appId, provider, r, off, now) {
   const link = await getLink(db, appId, provider);
   const out = statusOf(env, provider, link, now);
   if (!link) return out;
+  if (provider === "tiktok") return tiktokReport(db, appId, link, out, r, off);
   let from = localDay(r.from, off);
   let to = localDay(r.to - 1, off);
   const n = Math.round((localMidnight(r.to - 1, off) - localMidnight(r.from, off)) / DAY) + 1;
@@ -470,8 +587,52 @@ async function providerReport(env, appId, provider, r, off, now) {
   return out;
 }
 
+// tiktokGains turns the stored running totals into a daily gain per metric.
+// A day's gain is its total minus the total of the closest earlier day that
+// has one, so a missed day's growth lands on the next day that was synced.
+export function tiktokGains(rows) {
+  const last = {};
+  const out = new Map(); // day -> { metric: gain }
+  for (const x of rows) {
+    if (x.metric in last) {
+      if (!out.has(x.day)) out.set(x.day, {});
+      out.get(x.day)[x.metric] = x.value - last[x.metric];
+    }
+    last[x.metric] = x.value;
+  }
+  return out;
+}
+
+async function tiktokReport(db, appId, link, out, r, off) {
+  const from = localDay(r.from, off);
+  const to = localDay(r.to - 1, off);
+  const n = Math.round((localMidnight(r.to - 1, off) - localMidnight(r.from, off)) / DAY) + 1;
+  const pFrom = addDays(from, -n);
+  const rows = (await db.prepare("SELECT day, metric, value FROM social_daily WHERE app_id = ? AND provider = 'tiktok' AND day <= ? ORDER BY day")
+    .bind(appId, to).all()).results || [];
+  const gains = tiktokGains(rows);
+  const sum = (a, b) => {
+    const o = Object.fromEntries(TIKTOK_TOTALS.map((m) => [m, 0]));
+    for (const [d, g] of gains) if (d >= a && d <= b) for (const m in g) o[m] += g[m];
+    return o;
+  };
+  const trend = [];
+  for (let d = from; d <= to; d = addDays(d, 1)) trend.push({ t: d, value: gains.get(d)?.views || 0 });
+  let extra = {};
+  try {
+    extra = JSON.parse(link.extra || "{}");
+  } catch {}
+  const first = rows[0]?.day || null;
+  Object.assign(out, {
+    from, to, last_day: rows.length ? rows[rows.length - 1].day : null, first_day: first,
+    totals: sum(from, to), previous: sum(pFrom, addDays(from, -1)), main: "views", trend,
+    current: extra.totals || {}, partial_views: !!extra.partial_views, posts: extra.posts || [],
+  });
+  return out;
+}
+
 export async function report(env, appId, r, off, now = Date.now()) {
   await ensureSocial(env.DB);
-  const [facebook, threads] = await Promise.all(PROVIDERS.map((p) => providerReport(env, appId, p, r, off, now)));
-  return { facebook, threads };
+  const [facebook, threads, tiktok] = await Promise.all(PROVIDERS.map((p) => providerReport(env, appId, p, r, off, now)));
+  return { facebook, threads, tiktok };
 }

@@ -1,4 +1,4 @@
-# เชื่อม Facebook Page และ Threads
+# เชื่อม Facebook Page, Threads และ TikTok
 
 gstats ดึงตัวเลขของเพจ Facebook และบัญชี Threads มาแสดงในแท็บ **Social** ของ dashboard
 (แทน Supermetrics) โดยเจ้าของบัญชีล็อกอินอนุญาตครั้งเดียว สิทธิ์เป็นแบบอ่านอย่างเดียว token เก็บเข้ารหัสใน D1
@@ -67,3 +67,26 @@ Cloudflare > Workers & Pages > โปรเจกต์ gstats > Settings > Vari
 ถ้าบัญชีดูแลหลายเพจ เลือกเพจจากช่องเลือกในการ์ดได้ภายหลัง
 
 กด **ยกเลิกการเชื่อม** เพื่อลบ token และข้อมูลที่ดึงมาของบัญชีนั้น
+
+## TikTok
+
+TikTok ให้แค่ยอดรวม (ผู้ติดตาม ไลก์รวม จำนวนวิดีโอ ยอดวิวของแต่ละวิดีโอ) gstats จึงจดยอดรวมวันละครั้ง
+แล้วคำนวณ "เพิ่มขึ้นต่อวัน" จากส่วนต่าง กราฟเริ่มมีตัวเลขตั้งแต่วันที่สองหลังเชื่อม
+
+1. เข้า [TikTok for Developers](https://developers.tiktok.com/apps) > **Connect an app** > Individual > ตั้งชื่อ `gstats`
+2. เปิดแท็บ **Sandbox** > **Create Sandbox** (ใช้กับบัญชีตัวเองได้โดยไม่ต้องส่งรีวิว)
+3. กรอก App icon, Category, Description, Terms `https://<โดเมน>/terms.html`, Privacy `https://<โดเมน>/privacy.html`, Platform **Web** และ URL เว็บ
+4. **Add products** > **Login Kit** > Redirect URI (Web): `https://<โดเมน>/api/social/tiktok/callback`
+5. **Add scopes**: `user.info.profile`, `user.info.stats`, `video.list` (`user.info.basic` มากับ Login Kit)
+6. **Sandbox settings > Target users > Add account** แล้วล็อกอินบัญชี TikTok ที่จะเชื่อม
+7. กด **Apply changes** แล้วคัดลอก Client key และ Client secret ใส่ Cloudflare เป็น `TIKTOK_CLIENT_KEY` และ `TIKTOK_CLIENT_SECRET` แล้ว deploy ใหม่ (`/healthz` ต้องเห็น `tiktok: on`)
+8. หน้า admin > การ์ดเชื่อมโซเชียล > **TikTok: เชื่อม**
+
+access token ของ TikTok อยู่ได้ 24 ชั่วโมง gstats ต่ออายุเองทุกครั้งที่ดึง refresh token อยู่ได้ 1 ปีและต่ออายุทุกครั้งที่ใช้
+
+## ดึงข้อมูลอัตโนมัติทุกวัน (ฟรี)
+
+`.github/workflows/gstats-cron.yml` เรียก `POST /api/cron` ทุกวันเวลา 06:00 (เวลาไทย) ผ่าน GitHub Actions
+แต่ละครั้งดึงหนึ่งแหล่งที่ถึงเวลา (Search Console, GA4, YouTube, Facebook, Threads, TikTok) แล้วเรียกซ้ำจนครบ
+ไม่ต้องใช้ key เพราะดึงได้ไม่เกินทุก 6 ชั่วโมงอยู่แล้ว ถ้าย้ายโดเมน แก้ `GSTATS_URL` ใน workflow
+กดรันเองได้ที่แท็บ Actions > gstats daily sync > Run workflow
