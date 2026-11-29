@@ -6,6 +6,9 @@
 //             latest posts with reactions, comments and shares
 //   threads:  followers, daily views, likes/replies/reposts/quotes for the
 //             last 7, 28 and 90 days, and the latest posts with their numbers
+//   instagram: followers, daily reach, views/likes/comments/shares/saves for
+//             the last 7 and 28 days, and the latest posts with their numbers
+//             (professional accounts only, via Instagram Login)
 //   tiktok:   followers, total likes, video count and the latest videos with
 //             views, likes, comments and shares. TikTok only gives running
 //             totals, so each sync keeps that day's totals and the report
@@ -41,7 +44,7 @@ export const SOCIAL_SCHEMA = [
   ) WITHOUT ROWID`,
 ];
 
-export const PROVIDERS = ["facebook", "threads", "tiktok"];
+export const PROVIDERS = ["facebook", "threads", "instagram", "tiktok"];
 export const SYNC_EVERY_MS = 6 * 3600_000;
 export const MANUAL_EVERY_MS = 10 * 60_000;
 const LOCK_MS = 2 * 60_000;
@@ -52,6 +55,10 @@ const REFRESH_AFTER_MS = 7 * DAY;
 const GRAPH = "https://graph.facebook.com/v25.0";
 const THREADS = "https://graph.threads.net/v1.0";
 const TIKTOK = "https://open.tiktokapis.com/v2";
+const IG = "https://graph.instagram.com/v23.0";
+const IG_SCOPES = "instagram_business_basic,instagram_business_manage_insights";
+const IG_WINDOWS = [7, 28]; // Instagram allows at most 30 days per request
+const IG_FIRST_DAYS = 30;
 const TIKTOK_SCOPES = "user.info.basic,user.info.profile,user.info.stats,video.list";
 const TIKTOK_PAGES = 5; // 20 videos per page
 // Running totals kept once a day; the report turns them into daily gains.
@@ -81,7 +88,8 @@ export class SocialError extends Error {
 
 export function client(env, provider) {
   const [idKey, secretKey] = provider === "threads" ? ["THREADS_APP_ID", "THREADS_APP_SECRET"]
-    : provider === "tiktok" ? ["TIKTOK_CLIENT_KEY", "TIKTOK_CLIENT_SECRET"] : ["META_APP_ID", "META_APP_SECRET"];
+    : provider === "tiktok" ? ["TIKTOK_CLIENT_KEY", "TIKTOK_CLIENT_SECRET"]
+    : provider === "instagram" ? ["INSTAGRAM_APP_ID", "INSTAGRAM_APP_SECRET"] : ["META_APP_ID", "META_APP_SECRET"];
   const id = String(env[idKey] || "").trim();
   const secret = String(env[secretKey] || "").trim();
   return id && secret ? { id, secret } : null;
@@ -90,7 +98,7 @@ export function client(env, provider) {
 const needClient = (env, provider) => {
   const c = client(env, provider);
   if (!c) {
-    const keys = { threads: "THREADS_APP_ID และ THREADS_APP_SECRET", tiktok: "TIKTOK_CLIENT_KEY และ TIKTOK_CLIENT_SECRET" }[provider] || "META_APP_ID และ META_APP_SECRET";
+    const keys = { threads: "THREADS_APP_ID และ THREADS_APP_SECRET", tiktok: "TIKTOK_CLIENT_KEY และ TIKTOK_CLIENT_SECRET", instagram: "INSTAGRAM_APP_ID และ INSTAGRAM_APP_SECRET" }[provider] || "META_APP_ID และ META_APP_SECRET";
     throw new SocialError(503, `ยังไม่ได้ตั้ง ${keys} ใน Cloudflare`);
   }
   return c;
@@ -101,6 +109,11 @@ export const redirectUri = (origin, provider) => `${origin}/api/social/${provide
 export async function authUrl(env, origin, provider, appId, now = Date.now()) {
   const c = needClient(env, provider);
   const state = await makeState(String(env.ADMIN_KEY).trim(), appId, now);
+  if (provider === "instagram") {
+    return "https://www.instagram.com/oauth/authorize?" + new URLSearchParams({
+      client_id: c.id, redirect_uri: redirectUri(origin, provider), scope: IG_SCOPES, response_type: "code", state,
+    });
+  }
   if (provider === "tiktok") {
     return "https://www.tiktok.com/v2/auth/authorize/?" + new URLSearchParams({
       client_key: c.id, redirect_uri: redirectUri(origin, provider), scope: TIKTOK_SCOPES, response_type: "code", state,
@@ -234,6 +247,21 @@ export async function finishConnect(env, origin, provider, code, state, now = Da
   const db = env.DB;
   await ensureSocial(db);
   const redirect = redirectUri(origin, provider);
+
+  if (provider === "instagram") {
+    const short = await metaJSON("https://api.instagram.com/oauth/access_token", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ client_id: c.id, client_secret: c.secret, grant_type: "authorization_code", redirect_uri: redirect, code }),
+    });
+    const shortToken = short.access_token || short.data?.[0]?.access_token;
+    const long = await metaJSON("https://graph.instagram.com/access_token?" + q({ grant_type: "ig_exchange_token", client_secret: c.secret, access_token: shortToken }));
+    const me = await metaJSON(`${IG}/me?` + q({ fields: "user_id,username,account_type,followers_count", access_token: long.access_token }));
+    await saveLink(db, appId, provider, {
+      account_id: String(me.user_id || me.id), name: me.username || "", token: await seal(c.secret, long.access_token), token_at: now, followers: me.followers_count || 0,
+    });
+    return { appId, name: me.username || "" };
+  }
 
   if (provider === "tiktok") {
     const t = await tiktokToken(c, { code, grant_type: "authorization_code", redirect_uri: redirect });
@@ -434,6 +462,49 @@ async function refreshThreads(c, link, token, now) {
   return j.access_token ? { token: j.access_token, sealed: await seal(c.secret, j.access_token) } : null;
 }
 
+const IG_TOTALS = ["views", "likes", "comments", "shares", "saves", "total_interactions"];
+
+async function syncInstagram(token, from, to, today) {
+  const ins = (params) => metaJSON(`${IG}/me/insights?` + q({ ...params, access_token: token }));
+  const me = await metaJSON(`${IG}/me?` + q({ fields: "username,followers_count,media_count", access_token: token }));
+  const until = String(unix(addDays(to, 1)));
+  const reach = await ins({ metric: "reach", period: "day", since: String(unix(from)), until });
+  const totals = {};
+  for (const n of IG_WINDOWS) {
+    const since = String(unix(addDays(today, -n + 1)));
+    try {
+      const j = await ins({ metric: IG_TOTALS.join(","), period: "day", metric_type: "total_value", since, until: String(unix(addDays(today, 1))) });
+      totals[n] = Object.fromEntries((j.data || []).map((m) => [m.name, m.total_value?.value || 0]));
+    } catch (e) {
+      if (e.code !== 100) throw e;
+      totals[n] = {};
+    }
+  }
+  const list = (await metaJSON(`${IG}/me/media?` + q({ fields: "id,caption,media_type,media_product_type,permalink,timestamp,like_count,comments_count", limit: "10", access_token: token }))).data || [];
+  const posts = [];
+  for (const p of list) {
+    let m = {};
+    for (const metric of ["views,reach,saved,shares", "reach,saved"]) {
+      try {
+        const j = await metaJSON(`${IG}/${p.id}/insights?` + q({ metric, access_token: token }));
+        m = Object.fromEntries((j.data || []).map((x) => [x.name, x.values?.[0]?.value ?? x.total_value?.value ?? 0]));
+        break;
+      } catch {}
+    }
+    posts.push({
+      id: p.id, text: String(p.caption || "").slice(0, 200), at: p.timestamp, url: p.permalink, type: p.media_product_type || p.media_type || "",
+      likes: p.like_count || 0, comments: p.comments_count || 0, views: m.views || 0, reach: m.reach || 0, saved: m.saved || 0, shares: m.shares || 0,
+    });
+  }
+  return { name: me.username || "", followers: me.followers_count || 0, rows: insightRows(reach.data, from, to), extra: { totals, posts, media_count: me.media_count || 0 } };
+}
+
+async function refreshInstagram(c, link, token, now) {
+  if (now - link.token_at < REFRESH_AFTER_MS) return null;
+  const j = await metaJSON("https://graph.instagram.com/refresh_access_token?" + q({ grant_type: "ig_refresh_token", access_token: token }));
+  return j.access_token ? { token: j.access_token, sealed: await seal(c.secret, j.access_token) } : null;
+}
+
 // syncTikTok returns today's running totals and the latest videos. A token
 // that is about to expire is refreshed first (set.token is updated).
 async function syncTikTok(c, raw, set, now, today) {
@@ -491,7 +562,8 @@ export async function syncProject(env, appId, provider, now = Date.now()) {
   if (res?.meta?.changes === 0) return link;
 
   const today = dayStr(now);
-  const from = link.synced_at ? addDays(today, -RECENT_DAYS + 1) : addDays(today, -FIRST_DAYS + 1);
+  const first = provider === "instagram" ? IG_FIRST_DAYS : FIRST_DAYS;
+  const from = link.synced_at ? addDays(today, -RECENT_DAYS + 1) : addDays(today, -first + 1);
   let err = "";
   const set = { name: link.name, followers: link.followers, extra: link.extra, token: link.token, token_at: link.token_at };
   try {
@@ -507,6 +579,11 @@ export async function syncProject(env, appId, provider, now = Date.now()) {
       got = await syncTikTok(c, token, set, now, today);
       set.name = got.name;
       span = [today, today]; // keep earlier days' totals
+    } else if (provider === "instagram") {
+      const r = await refreshInstagram(c, link, token, now);
+      if (r) Object.assign(set, { token: r.sealed, token_at: now }), (token = r.token);
+      got = await syncInstagram(token, from, today, today);
+      set.name = got.name || link.name;
     } else if (provider === "threads") {
       const r = await refreshThreads(c, link, token, now);
       if (r) Object.assign(set, { token: r.sealed, token_at: now }), (token = r.token);
@@ -566,7 +643,7 @@ async function providerReport(env, appId, provider, r, off, now) {
     db.prepare("SELECT day, metric, value FROM social_daily WHERE app_id = ? AND provider = ? AND day BETWEEN ? AND ? ORDER BY day").bind(appId, provider, from, to).all(),
   ]);
   const toMap = (rows) => Object.fromEntries((rows.results || []).map((x) => [x.metric, x.value]));
-  const main = provider === "threads" ? "views" : "page_media_view";
+  const main = provider === "threads" ? "views" : provider === "instagram" ? "reach" : "page_media_view";
   const byDay = new Map();
   for (const x of daily.results || []) if (x.metric === main) byDay.set(x.day, x.value);
   const trend = [];
@@ -576,10 +653,12 @@ async function providerReport(env, appId, provider, r, off, now) {
     extra = JSON.parse(link.extra || "{}");
   } catch {}
   Object.assign(out, { from, to, last_day: last, totals: toMap(cur), previous: toMap(prev), main, trend, posts: extra.posts || [] });
-  if (provider === "threads") {
-    const w = WINDOWS.reduce((a, x) => (Math.abs(x - n) < Math.abs(a - n) ? x : a));
+  if (provider === "threads" || provider === "instagram") {
+    const list = provider === "instagram" ? IG_WINDOWS : WINDOWS;
+    const w = list.reduce((a, x) => (Math.abs(x - n) < Math.abs(a - n) ? x : a));
     out.window_days = w;
     out.window_totals = extra.totals?.[w] || {};
+    if (provider === "instagram") out.media_count = extra.media_count || 0;
   } else {
     out.skipped = extra.skipped || [];
     out.posts_note = extra.posts_note || "";
@@ -633,6 +712,6 @@ async function tiktokReport(db, appId, link, out, r, off) {
 
 export async function report(env, appId, r, off, now = Date.now()) {
   await ensureSocial(env.DB);
-  const [facebook, threads, tiktok] = await Promise.all(PROVIDERS.map((p) => providerReport(env, appId, p, r, off, now)));
-  return { facebook, threads, tiktok };
+  const [facebook, threads, instagram, tiktok] = await Promise.all(PROVIDERS.map((p) => providerReport(env, appId, p, r, off, now)));
+  return { facebook, threads, instagram, tiktok };
 }

@@ -63,8 +63,8 @@
       <div id="yt-list" style="margin-top:12px"></div>
     </div>
     <div class="card" id="social">
-      <div class="card-head"><h2>เชื่อม Facebook Page, Threads และ TikTok</h2><span class="muted" id="so-setup"></span></div>
-      <p class="muted">กด "เชื่อม" แล้วล็อกอิน Facebook, Threads หรือ TikTok ของเจ้าของบัญชี ข้อมูลดึงเข้ามาวันละหลายรอบ แล้วแสดงในแท็บ Social ของ dashboard <a href="https://github.com/rochano/event-analytics/blob/main/docs/social.md" target="_blank" rel="noopener">วิธีตั้งค่า</a></p>
+      <div class="card-head"><h2>เชื่อม Facebook Page, Threads, Instagram และ TikTok</h2><span class="muted" id="so-setup"></span></div>
+      <p class="muted">กด "เชื่อม" แล้วล็อกอิน Facebook, Threads, Instagram หรือ TikTok ของเจ้าของบัญชี ข้อมูลดึงเข้ามาวันละหลายรอบ แล้วแสดงในแท็บ Social ของ dashboard <a href="https://github.com/rochano/event-analytics/blob/main/docs/social.md" target="_blank" rel="noopener">วิธีตั้งค่า</a></p>
       <p class="msg" id="so-msg"></p>
       <div id="so-list" style="margin-top:12px"></div>
     </div>
@@ -239,7 +239,7 @@
     if (q.get("youtube_error")) { m.className = "msg err"; m.textContent = q.get("youtube_error"); }
     if (q.get("youtube") || q.get("youtube_error")) history.replaceState(null, "", location.pathname + "#youtube");
   })();
-  var SO_NAMES = { facebook: "Facebook Page", threads: "Threads", tiktok: "TikTok" };
+  var SO_NAMES = { facebook: "Facebook Page", threads: "Threads", instagram: "Instagram", tiktok: "TikTok" };
   function soStatus(p) {
     if (!p.linked) return '<span class="muted">ยังไม่ได้เชื่อม</span>';
     if (p.error) return '<span class="msg err">' + esc(p.error) + "</span>";
@@ -251,12 +251,13 @@
       var miss = [];
       if (!d.ready.facebook) miss.push("META_APP_ID / META_APP_SECRET");
       if (!d.ready.threads) miss.push("THREADS_APP_ID / THREADS_APP_SECRET");
+      if (!d.ready.instagram) miss.push("INSTAGRAM_APP_ID / INSTAGRAM_APP_SECRET");
       if (!d.ready.tiktok) miss.push("TIKTOK_CLIENT_KEY / TIKTOK_CLIENT_SECRET");
       $("#so-setup").innerHTML = miss.length ? '<span class="msg err">ยังไม่ได้ตั้ง ' + miss.join(", ") + "</span>" : "";
       $("#so-list").innerHTML = d.projects.map(function (p) {
         return '<div class="proj">' +
           '<div class="proj-head"><strong>' + esc(p.name || ("โปรเจกต์ " + p.app_id)) + '</strong><span class="badge">#' + p.app_id + "</span></div>" +
-          ["facebook", "threads", "tiktok"].map(function (pr) {
+          ["facebook", "threads", "instagram", "tiktok"].map(function (pr) {
             var s = p[pr];
             var pick = pr === "facebook" && s.pages && s.pages.length > 1 ?
               '<select data-spage>' + s.pages.map(function (x) {

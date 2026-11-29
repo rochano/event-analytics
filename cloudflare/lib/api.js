@@ -127,7 +127,7 @@ export async function handleApi(request, env, now = Date.now(), waitUntil = (p) 
   if (route.startsWith("account/")) return handleAccount(request, env, route.slice(8), now);
   if (route === "youtube/callback") return youtubeCallback(request, env, now);
   if (route === "cron") return handleCron(request, env, now);
-  const sc = /^social\/(facebook|threads|tiktok)\/callback$/.exec(route);
+  const sc = /^social\/(facebook|threads|instagram|tiktok)\/callback$/.exec(route);
   if (sc) return socialCallback(request, env, sc[1], now);
   const key = request.headers.get("X-Read-Key") || url.searchParams.get("key") || "";
   const proj = key ? await byReadKey(env, key) : null;
@@ -532,7 +532,7 @@ async function handleAdmin(request, env, sub, now = Date.now()) {
         projects: rows,
       } });
     }
-    const ms = /^social\/(facebook|threads|tiktok)\/(\d+)(\/connect|\/sync|\/page)?$/.exec(sub);
+    const ms = /^social\/(facebook|threads|instagram|tiktok)\/(\d+)(\/connect|\/sync|\/page)?$/.exec(sub);
     if (ms) {
       const provider = ms[1];
       const appId = Number(ms[2]);
