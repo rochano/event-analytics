@@ -1,4 +1,4 @@
-# เชื่อม Facebook Page, Threads และ TikTok
+# เชื่อม Facebook Page, Threads, Instagram และ TikTok
 
 gstats ดึงตัวเลขของเพจ Facebook และบัญชี Threads มาแสดงในแท็บ **Social** ของ dashboard
 (แทน Supermetrics) โดยเจ้าของบัญชีล็อกอินอนุญาตครั้งเดียว สิทธิ์เป็นแบบอ่านอย่างเดียว token เก็บเข้ารหัสใน D1
@@ -67,6 +67,19 @@ Cloudflare > Workers & Pages > โปรเจกต์ gstats > Settings > Vari
 ถ้าบัญชีดูแลหลายเพจ เลือกเพจจากช่องเลือกในการ์ดได้ภายหลัง
 
 กด **ยกเลิกการเชื่อม** เพื่อลบ token และข้อมูลที่ดึงมาของบัญชีนั้น
+
+## Instagram
+
+ต้องเป็นบัญชี Instagram แบบมืออาชีพ (Creator หรือ ธุรกิจ) ไม่ต้องผูกกับเพจ Facebook
+
+1. แอป Meta เดิม > **Use cases** > **Add use case** > **Manage messaging & content on Instagram** (Instagram API)
+2. ในหน้า use case > **API setup with Instagram login** จด Instagram app ID และ Instagram app secret
+3. **Set up Instagram business login** > Business login settings > OAuth redirect URI: `https://<โดเมน>/api/social/instagram/callback`
+4. **App roles > Roles > Add People > Instagram Tester** ใส่ชื่อบัญชี IG แล้วไปกดยอมรับในแอป IG: การตั้งค่า > เว็บไซต์และแอป > คำเชิญผู้ทดสอบ
+5. ใส่ Cloudflare `INSTAGRAM_APP_ID` และ `INSTAGRAM_APP_SECRET` แล้ว deploy ใหม่ (`/healthz` ต้องเห็น `instagram: on`)
+6. หน้า admin > **Instagram: เชื่อม**
+
+token อยู่ได้ 60 วัน gstats ต่ออายุเองทุกครั้งที่ดึงถ้าเกิน 7 วัน (ตัวปลุกรายวันทำให้ไม่หมดอายุ)
 
 ## TikTok
 
