@@ -174,3 +174,32 @@ test("gzip body", async () => {
   assert.equal(res.status, 204);
   assert.equal(count(e), 1);
 });
+
+test("real visitors leave out bots and the site's own traffic; aud=all keeps them", async () => {
+  const e = env();
+  const now = Date.now();
+  const t = (s) => iso(now - 3600_000 + s * 1000);
+  const pv = (id, props = {}, ua = UA_MOBILE) => ({
+    event: "$pageview", distinct_id: id, session_id: "s_" + id, timestamp: t(1),
+    properties: { $current_url: "https://game.example.com/", $user_agent: ua, ...props },
+  });
+  const res = await post(e, { api_key: "pk_test", batch: [
+    pv("human", { player_type: "human" }),
+    pv("new", {}),
+    pv("owner", { player_type: "owner" }),
+    pv("ours", { player_type: "our_bot" }),
+    pv("theirs", { player_type: "outside_bot" }),
+    pv("gbot", {}, "Mozilla/5.0 (Linux; Android 6.0.1; Nexus 5X) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36 (compatible; Googlebot/2.1)"),
+    pv("pw", { $webdriver: true }, UA_DESK),
+    pv("headless", {}, "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 HeadlessChrome/120.0 Safari/537.36"),
+    { event: "game_start", distinct_id: "owner", session_id: "s_owner", timestamp: t(2), properties: { player_type: "owner" } },
+  ] });
+  assert.equal(res.status, 204);
+  assert.equal((await get(e, "overview?days=3")).data.current.visitors, 2);
+  assert.equal((await get(e, "overview?days=3&aud=all")).data.current.visitors, 8);
+  const types = (await get(e, "breakdown?dim=player_type&aud=all&days=3")).data;
+  assert.deepEqual(Object.fromEntries(types.map((x) => [x.value, x.users])), { "": 4, human: 1, owner: 1, our_bot: 1, outside_bot: 1 });
+  const dev = (await get(e, "breakdown?dim=device_type&aud=all&days=3")).data;
+  assert.equal(dev.find((x) => x.value === "Bot").users, 3);
+  assert.deepEqual((await get(e, "events?days=3")).data.map((x) => x.value), ["$pageview"]);
+});

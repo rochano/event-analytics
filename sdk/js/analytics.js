@@ -7,6 +7,7 @@
  *     gstats.init({ key: "pk_demo", host: "https://ingest.example.com" });
  *     gstats.capture("add_to_cart", { sku: "SNK-X", price: 2490 });
  *     gstats.identify("user_123", { plan: "pro" });
+ *     gstats.register({ player_type: "human" }); // added to every later event
  *   </script>
  */
 (function (root) {
@@ -16,6 +17,7 @@
   var STORAGE_ID = "pulse_id_v1";
   var STORAGE_SESSION = "pulse_session_v1";
   var STORAGE_OPTOUT = "pulse_optout_v1";
+  var STORAGE_SUPER = "pulse_super_v1";
   var SESSION_IDLE_MS = 30 * 60 * 1000;
   var MAX_QUEUE = 1000;
   var MAX_BATCH = 50;
@@ -149,7 +151,9 @@
   });
 
   function baseProps() {
-    var p = { $lib: "web", $lib_version: "0.2.0" };
+    var p = { $lib: "web", $lib_version: "0.3.0" };
+    // Automated browsers (Playwright, Selenium, headless Chrome) set this; the collector counts them as bots.
+    if (root.navigator && navigator.webdriver === true) p.$webdriver = true;
     if (root.location) {
       p.$current_url = location.href;
       p.$pathname = location.pathname;
@@ -206,6 +210,11 @@
     };
   }
 
+  // Properties saved with register() and added to every event, including auto pageviews.
+  function superProps() {
+    try { var s = JSON.parse(load(STORAGE_SUPER) || "{}"); return s && typeof s === "object" ? s : {}; } catch (e) { return {}; }
+  }
+
   function assign(target, src) {
     if (src) for (var k in src) if (Object.prototype.hasOwnProperty.call(src, k)) target[k] = src[k];
     return target;
@@ -243,11 +252,21 @@
         timestamp: new Date().toISOString(),
         event_uuid: uuidv7(),
         session_id: sessionId(),
-        properties: assign(baseProps(), properties)
+        properties: assign(assign(baseProps(), superProps()), properties)
       });
     }),
 
     page: safe(function (properties) { api.capture("$pageview", properties); }),
+
+    // Remember properties for every later event on this device (e.g. { player_type: "human" }).
+    // Works before init, so the first auto pageview carries them too. A null value removes the key.
+    register: safe(function (properties) {
+      var s = superProps();
+      for (var k in properties) if (Object.prototype.hasOwnProperty.call(properties, k)) {
+        if (properties[k] == null) delete s[k]; else s[k] = properties[k];
+      }
+      store(STORAGE_SUPER, JSON.stringify(s));
+    }),
 
     // Link the anonymous history to a known user id.
     identify: safe(function (userId, traits) {

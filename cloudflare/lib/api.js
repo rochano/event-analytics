@@ -159,17 +159,19 @@ export async function handleApi(request, env, now = Date.now(), waitUntil = (p) 
 
 async function compute(route, q, d, appId, off, now) {
   const days = () => intParam(q, "days", 30, 1, 400, "days must be 1..400");
+  // Real visitors by default; aud=all also counts bots and the site's own traffic.
+  const aud = q.get("aud") === "all" ? "all" : "real";
   switch (route) {
     case "overview": {
       const r = daysRange(now, days(), off);
       const [current, prev, active] = await Promise.all([
-        store.overview(d, appId, r), store.overview(d, appId, previous(r)), store.activeNow(d, appId, now),
+        store.overview(d, appId, r, aud), store.overview(d, appId, previous(r), aud), store.activeNow(d, appId, now, aud),
       ]);
       return { current, previous: prev, active_now: active };
     }
     case "trend": {
       const r = daysRange(now, days(), off);
-      return store.trend(d, appId, r, q.get("event") || "", q.get("interval") === "hour" ? "hour" : "day", off);
+      return store.trend(d, appId, r, q.get("event") || "", q.get("interval") === "hour" ? "hour" : "day", off, aud);
     }
     case "breakdown": {
       const r = daysRange(now, days(), off);
@@ -177,43 +179,43 @@ async function compute(route, q, d, appId, off, now) {
       if (!store.DIMENSIONS[dim]) throw new BadRequest("unknown dim");
       let limit = Number(q.get("limit"));
       if (!Number.isInteger(limit) || limit <= 0 || limit > 100) limit = 10;
-      return store.breakdown(d, appId, r, dim, q.get("event") || "", limit);
+      return store.breakdown(d, appId, r, dim, q.get("event") || "", limit, aud);
     }
     case "events":
-      return store.eventNames(d, appId, daysRange(now, days(), off), 100);
+      return store.eventNames(d, appId, daysRange(now, days(), off), 100, aud);
     case "funnel": {
       const r = daysRange(now, days(), off);
       const steps = (q.get("steps") || "").split(",").map((s) => s.trim()).filter(Boolean);
       if (steps.length < 2 || steps.length > 8) throw new BadRequest("steps: give 2 to 8 comma-separated event names");
       const window = intParam(q, "window", 86400, 60, 30 * 86400, "window must be 60..2592000 seconds");
-      return store.funnel(d, appId, r, steps, window);
+      return store.funnel(d, appId, r, steps, window, aud);
     }
     case "retention":
-      return store.retention(d, appId, now, intParam(q, "weeks", 8, 2, 26, "weeks must be 2..26"), off);
+      return store.retention(d, appId, now, intParam(q, "weeks", 8, 2, 26, "weeks must be 2..26"), off, aud);
     case "live": {
       let limit = Number(q.get("limit"));
       if (!Number.isInteger(limit) || limit <= 0 || limit > 200) limit = 30;
-      const [events, active] = await Promise.all([store.live(d, appId, now, limit), store.activeNow(d, appId, now)]);
+      const [events, active] = await Promise.all([store.live(d, appId, now, limit, aud), store.activeNow(d, appId, now, aud)]);
       return { events, active_now: active };
     }
     case "seo": {
       const r = daysRange(now, days(), off);
-      const [cur, prev] = await Promise.all([store.visits(d, appId, r, off), store.visits(d, appId, previous(r), off)]);
+      const [cur, prev] = await Promise.all([store.visits(d, appId, r, off, aud), store.visits(d, appId, previous(r), off, aud)]);
       return buildSEO(cur, prev, r, off);
     }
     case "vitals":
-      return store.vitals(d, appId, daysRange(now, days(), off));
+      return store.vitals(d, appId, daysRange(now, days(), off), aud);
     case "insights": {
       const n = days();
       const r = daysRange(now, n, off);
       const p = previous(r);
       const [cur, prev, vc, vp, vitals, eventsCur, eventsPrev, daily, cohorts] = await Promise.all([
-        store.overview(d, appId, r), store.overview(d, appId, p),
-        store.visits(d, appId, r, off), store.visits(d, appId, p, off),
-        store.vitals(d, appId, r),
-        store.breakdown(d, appId, r, "event", "", 100), store.breakdown(d, appId, p, "event", "", 100),
-        store.trend(d, appId, daysRange(now, 9, off), "", "day", off),
-        store.retention(d, appId, now, 5, off),
+        store.overview(d, appId, r, aud), store.overview(d, appId, p, aud),
+        store.visits(d, appId, r, off, aud), store.visits(d, appId, p, off, aud),
+        store.vitals(d, appId, r, aud),
+        store.breakdown(d, appId, r, "event", "", 100, aud), store.breakdown(d, appId, p, "event", "", 100, aud),
+        store.trend(d, appId, daysRange(now, 9, off), "", "day", off, aud),
+        store.retention(d, appId, now, 5, off, aud),
       ]);
       return buildInsights({
         days: n, cur, prev, seo: buildSEO(vc, vp, r, off), vitals, eventsCur, eventsPrev,

@@ -108,6 +108,7 @@ export function normalize(input, appId, meta, newUUID = uuidv7) {
 
   const ua = p("$user_agent") || meta.userAgent || "";
   [row.device_type, row.os, row.browser] = parseUA(ua);
+  if (props.$webdriver === true) row.device_type = "Bot";
   if (p("$device_type")) row.device_type = p("$device_type");
   if (p("$os")) row.os = p("$os");
   return row;
@@ -131,14 +132,24 @@ export function referrerDomain(ref, current) {
   return host;
 }
 
-// parseUA is the same small classifier as the Go collector.
+// Crawlers, link previews, speed testers and scripted browsers. Checked before
+// mobile/desktop because many crawlers (e.g. Googlebot smartphone) also say
+// "Android ... Mobile". "cubot" is a phone brand, not a bot.
+export const BOT_UA = /bot\b|bot\/|crawl|spider|slurp|facebookexternalhit|facebookcatalog|embedly|lighthouse|pagespeed|chrome-lighthouse|headless|phantom|puppeteer|playwright|selenium|webdriver|scrapy|python|curl\/|wget|go-http|okhttp|axios|node-fetch|httpclient|java\/|preview|monitor|uptime|scan/;
+
+export function isBotUA(ua) {
+  const l = String(ua || "").toLowerCase().replace(/cubot/g, "");
+  return BOT_UA.test(l);
+}
+
+// parseUA is the same small classifier as the Go collector, plus a wider bot check.
 export function parseUA(ua) {
   const l = String(ua || "").toLowerCase();
   if (!l) return ["", "", ""];
   let device, os = "", browser = "";
-  if (l.includes("ipad") || l.includes("tablet")) device = "Tablet";
+  if (isBotUA(l)) device = "Bot";
+  else if (l.includes("ipad") || l.includes("tablet")) device = "Tablet";
   else if (l.includes("mobi") || l.includes("iphone") || l.includes("android")) device = "Mobile";
-  else if (l.includes("bot") || l.includes("spider") || l.includes("crawl")) device = "Bot";
   else if (l.includes("mozilla")) device = "Desktop";
   else device = "Other";
   if (l.includes("iphone") || l.includes("ipad") || l.includes("ios")) os = "iOS";

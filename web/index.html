@@ -15,6 +15,10 @@
     </div>
     <div class="controls">
       <span class="live-pill"><span class="dot"></span>ออนไลน์ตอนนี้ <strong id="active">–</strong> คน</span>
+      <div class="seg" role="group" aria-label="นับใครบ้าง" title="คนจริง = ไม่นับบอท เครื่องของเจ้าของ และบอทของเราเอง">
+        <button type="button" data-aud="real" class="on">คนจริง</button>
+        <button type="button" data-aud="all">ทั้งหมด</button>
+      </div>
       <div class="seg" role="group" aria-label="ช่วงเวลา">
         <button type="button" data-days="7">7 วัน</button>
         <button type="button" data-days="30" class="on">30 วัน</button>
@@ -57,6 +61,10 @@
     <div class="grid2">
       <div class="card"><h2>หน้าที่มีคนดูมากที่สุด</h2><div id="top-pages" class="bars"></div></div>
       <div class="card"><h2>มาจากช่องทางไหน (ผู้ใช้)</h2><div id="top-sources" class="bars orange"></div></div>
+    </div>
+    <div class="card">
+      <div class="card-head"><h2>ใครเข้ามา</h2><span class="muted">นับทุกคนรวมบอท ตามป้ายที่เว็บส่งมา</span></div>
+      <div id="who" class="bars"></div>
     </div>
     <div class="grid2">
       <div class="card"><h2>อุปกรณ์</h2><div id="devices"></div></div>

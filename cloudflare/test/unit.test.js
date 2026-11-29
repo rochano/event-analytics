@@ -129,3 +129,13 @@ test("PROJECTS survives sloppy pasting", async () => {
   assert.match(body, /#1/);
   assert.doesNotMatch(body, /pk|rk/);
 });
+
+test("bot user agents", async () => {
+  const { parseUA } = await import("../lib/ingest.js");
+  const bot = (ua) => parseUA(ua)[0] === "Bot";
+  for (const ua of ["Mozilla/5.0 (compatible; bingbot/2.0)", "facebookexternalhit/1.1", "curl/8.4.0", "python-requests/2.31",
+    "Mozilla/5.0 (X11; Linux x86_64) HeadlessChrome/120.0", "Mozilla/5.0 ... Chrome-Lighthouse", "Go-http-client/1.1"]) assert.ok(bot(ua), ua);
+  for (const ua of ["Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) Mobile Safari/604.1 Line/14.0",
+    "Mozilla/5.0 (Linux; Android 13; CUBOT X70) Chrome/120 Mobile Safari/537.36",
+    "Mozilla/5.0 (iPhone) Mobile [FBAN/FBIOS;FBAV/440.0]"]) assert.ok(!bot(ua), ua);
+});
