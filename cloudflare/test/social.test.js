@@ -35,13 +35,21 @@ function fakeMeta(opts = {}) {
         return ok({ access_token: "long_user" });
       }
       if (path === "/me/accounts") {
+        if (opts.noAccounts) return ok({ data: [] });
         return ok({ data: [
           { id: "111", name: "Chess Game TH", access_token: "page_111", followers_count: 150 },
           { id: "222", name: "Other Page", access_token: "page_222", followers_count: 5 },
         ] });
       }
+      if (path === "/debug_token") {
+        assert.equal(q.get("access_token"), "123|msecret");
+        return ok({ data: { granular_scopes: [{ scope: "pages_show_list", target_ids: ["111"] }, { scope: "read_insights", target_ids: ["111"] }] } });
+      }
       const pageId = path.split("/")[1];
       const token = q.get("access_token");
+      if (token === "long_user" && path === `/${pageId}`) {
+        return ok({ id: pageId, name: "Chess Game TH", access_token: "page_" + pageId, followers_count: 150 });
+      }
       assert.equal(token, "page_" + pageId);
       if (opts.revoked) return fail(400, 190, "Error validating access token");
       if (path === `/${pageId}`) return ok({ id: pageId, name: pageId === "111" ? "Chess Game TH" : "Other Page", followers_count: pageId === "111" ? 155 : 6 });
@@ -201,4 +209,15 @@ test("without Meta apps the tab explains the setup", async () => {
   assert.equal(r.data.threads.ready, false);
   const c = await call(e, "POST", "admin/social/threads/2/connect", { admin: "admin_secret" });
   assert.equal(c.status, 503);
+});
+
+test("facebook: a business-owned Page missing from /me/accounts is found from the token", async (t) => {
+  const now = Date.parse("2026-11-29T09:00:00Z");
+  t.mock.method(globalThis, "fetch", fakeMeta({ noAccounts: true }).fetchFn);
+  const e = env();
+  let r = await connect(e, "facebook", "fcode", now);
+  assert.match(r.location, /social=facebook/);
+  r = await call(e, "GET", "social?days=30", { now });
+  assert.equal(r.data.facebook.name, "Chess Game TH");
+  assert.equal(r.data.facebook.error, "");
 });
