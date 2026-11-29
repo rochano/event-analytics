@@ -379,7 +379,7 @@ export async function report(env, appId, r, off, now = Date.now()) {
   try {
     top = JSON.parse(link.top || "{}");
   } catch {}
-  const topDays = TOP_WINDOWS.find((w) => w >= n) || TOP_WINDOWS[TOP_WINDOWS.length - 1];
+  const topDays = TOP_WINDOWS.reduce((a, w) => (Math.abs(w - n) < Math.abs(a - n) ? w : a)); // the closest window
   out.from = from;
   out.to = to;
   out.last_day = last;

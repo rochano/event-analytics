@@ -338,7 +338,7 @@
     YT_CHANNEL: "หน้าช่อง", YT_OTHER_PAGE: "หน้าอื่นใน YouTube", EXT_URL: "ลิงก์จากเว็บ/แอปอื่น", NO_LINK_OTHER: "เข้าตรง / ไม่ทราบ",
     NO_LINK_EMBEDDED: "วิดีโอที่ฝังในเว็บ", PLAYLIST: "เพลย์ลิสต์", NOTIFICATION: "การแจ้งเตือน", END_SCREEN: "หน้าจอท้ายวิดีโอ",
     ANNOTATION: "การ์ดในวิดีโอ", CAMPAIGN_CARD: "การ์ดแคมเปญ", ADVERTISING: "โฆษณา", PROMOTED: "โปรโมต", HASHTAGS: "แฮชแท็ก",
-    SOUND_PAGE: "หน้าเสียง", LIVE_REDIRECT: "ไลฟ์", VIDEO_REMIXES: "รีมิกซ์", PRODUCT_PAGE: "หน้าสินค้า", IMMERSIVE_LIVE: "ไลฟ์"
+    SOUND_PAGE: "หน้าเสียง", LIVE_REDIRECT: "ไลฟ์", VIDEO_REMIXES: "รีมิกซ์", SHORTS_CONTENT_LINKS: "ลิงก์ใน Shorts", RELATED_VIDEO_SHORTS: "Shorts แนะนำ", PRODUCT_PAGE: "หน้าสินค้า", IMMERSIVE_LIVE: "ไลฟ์"
   };
 
   function loadYouTube(round) {
