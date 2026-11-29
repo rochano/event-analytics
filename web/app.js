@@ -460,7 +460,8 @@
     }
     var posts = s.posts || [];
     var cols = pr === "threads" ? [["views", "วิว"], ["likes", "ไลก์"], ["replies", "ตอบ"], ["reposts", "รีโพสต์"]] : [["reactions", "รีแอ็กชัน"], ["comments", "คอมเมนต์"], ["shares", "แชร์"]];
-    html += '<div class="card"><h2>โพสต์ล่าสุด</h2><div class="scroll"><table class="table compact"><thead><tr><th>โพสต์</th><th>วันที่</th>' +
+    var note = s.posts_note === "no_reactions" ? '<p class="muted">ยังไม่มีสิทธิ์อ่านรีแอ็กชันและคอมเมนต์ (pages_read_user_content) กดเชื่อมใหม่ในหน้า admin เพื่อเพิ่ม</p>' : "";
+    html += '<div class="card"><h2>โพสต์ล่าสุด</h2>' + note + '<div class="scroll"><table class="table compact"><thead><tr><th>โพสต์</th><th>วันที่</th>' +
       cols.map(function (c) { return '<th class="num">' + c[1] + "</th>"; }).join("") + "</tr></thead><tbody>" +
       (posts.map(function (x) {
         var text = esc((x.text || "(ไม่มีข้อความ)").slice(0, 80));

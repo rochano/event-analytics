@@ -306,16 +306,30 @@ async function syncFacebook(token, link, from, to) {
       }
     }
   }
-  const posts = (await metaJSON(`${GRAPH}/${link.account_id}/posts?` + q({
-    fields: "id,message,created_time,permalink_url,shares,reactions.summary(total_count).limit(0),comments.summary(total_count).limit(0)",
-    limit: "10", access_token: token,
-  }))).data || [];
+  // Reaction and comment counts need pages_read_user_content. Without it,
+  // list the posts with shares only, and never fail the sync over posts.
+  let posts = [];
+  let postsNote = "";
+  for (const fields of [
+    "id,message,created_time,permalink_url,shares,reactions.summary(total_count).limit(0),comments.summary(total_count).limit(0)",
+    "id,message,created_time,permalink_url,shares",
+  ]) {
+    try {
+      posts = (await metaJSON(`${GRAPH}/${link.account_id}/posts?` + q({ fields, limit: "10", access_token: token }))).data || [];
+      postsNote = fields.includes("reactions") ? "" : "no_reactions";
+      break;
+    } catch (e) {
+      if (e.code !== 10 && e.code !== 200 && e.code !== 100) throw e;
+      postsNote = "no_posts";
+    }
+  }
   return {
     name: page.name || link.name,
     followers: Number(page.followers_count ?? page.fan_count) || 0,
     rows: insightRows(data, from, to),
     extra: {
       skipped,
+      posts_note: postsNote,
       posts: posts.map((p) => ({
         id: p.id, text: String(p.message || "").slice(0, 200), at: p.created_time, url: p.permalink_url,
         reactions: p.reactions?.summary?.total_count || 0, comments: p.comments?.summary?.total_count || 0, shares: p.shares?.count || 0,
@@ -451,6 +465,7 @@ async function providerReport(env, appId, provider, r, off, now) {
     out.window_totals = extra.totals?.[w] || {};
   } else {
     out.skipped = extra.skipped || [];
+    out.posts_note = extra.posts_note || "";
   }
   return out;
 }
