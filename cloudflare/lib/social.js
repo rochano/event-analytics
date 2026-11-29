@@ -195,7 +195,10 @@ export async function finishConnect(env, origin, provider, code, state, now = Da
 
   const short = await metaJSON(`${GRAPH}/oauth/access_token?` + q({ client_id: c.id, client_secret: c.secret, redirect_uri: redirect, code }));
   const long = await metaJSON(`${GRAPH}/oauth/access_token?` + q({ grant_type: "fb_exchange_token", client_id: c.id, client_secret: c.secret, fb_exchange_token: short.access_token }));
-  const pages = (await metaJSON(`${GRAPH}/me/accounts?` + q({ fields: "id,name,access_token,followers_count", limit: "100", access_token: long.access_token }))).data || [];
+  let pages = (await metaJSON(`${GRAPH}/me/accounts?` + q({ fields: "id,name,access_token,followers_count", limit: "100", access_token: long.access_token }))).data || [];
+  // Pages owned by a business portfolio can be missing from /me/accounts.
+  // The token still lists the Pages the person picked, so ask for each one.
+  if (!pages.length) pages = await grantedPages(c, long.access_token);
   if (!pages.length) throw new SocialError(404, "บัญชีนี้ยังไม่ได้ดูแลเพจไหน หรือไม่ได้เลือกเพจตอนอนุญาต ลองกดเชื่อมใหม่แล้วเลือกเพจ");
   const p = pages[0];
   const choices = pages.map((x) => ({ id: String(x.id), name: x.name || "", token: x.access_token, followers: x.followers_count || 0 }));
@@ -204,6 +207,30 @@ export async function finishConnect(env, origin, provider, code, state, now = Da
     choices: await seal(c.secret, JSON.stringify(choices)), followers: p.followers_count || 0,
   });
   return { appId, name: p.name || "" };
+}
+
+async function grantedPages(c, userToken) {
+  const dbg = await metaJSON(`${GRAPH}/debug_token?` + q({ input_token: userToken, access_token: `${c.id}|${c.secret}` }));
+  const ids = new Set();
+  for (const g of dbg.data?.granular_scopes || []) {
+    if (/^(pages_show_list|pages_read_engagement|read_insights)$/.test(g.scope)) for (const id of g.target_ids || []) ids.add(String(id));
+  }
+  if (!ids.size) {
+    // "All current and future Pages" leaves no ids on the token: list the
+    // Pages of the person's business portfolios instead (needs business_management).
+    try {
+      const b = await metaJSON(`${GRAPH}/me/businesses?` + q({ fields: "owned_pages.limit(25){id},client_pages.limit(25){id}", limit: "10", access_token: userToken }));
+      for (const biz of b.data || []) for (const p of [...(biz.owned_pages?.data || []), ...(biz.client_pages?.data || [])]) ids.add(String(p.id));
+    } catch {}
+  }
+  const out = [];
+  for (const id of [...ids].slice(0, 10)) {
+    try {
+      const p = await metaJSON(`${GRAPH}/${id}?` + q({ fields: "id,name,access_token,followers_count", access_token: userToken }));
+      if (p.access_token) out.push(p);
+    } catch {}
+  }
+  return out;
 }
 
 // pages lists the Pages the person can pick from (no tokens).
