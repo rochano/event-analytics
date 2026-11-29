@@ -1,7 +1,8 @@
 (function () {
   "use strict";
 
-  var state = { key: "", days: 30, tab: "overview", config: null, liveTimer: null };
+  var state = { key: "", days: 30, aud: "real", tab: "overview", config: null, liveTimer: null };
+  try { if (localStorage.getItem("gstats_aud") === "all") state.aud = "all"; } catch (e) {}
   var $ = function (s) { return document.querySelector(s); };
   var $$ = function (s) { return Array.prototype.slice.call(document.querySelectorAll(s)); };
   var nf = new Intl.NumberFormat("en-US");
@@ -13,7 +14,9 @@
     });
   }
 
+  // Every report counts real visitors unless "ทั้งหมด" is picked (aud=all also counts bots and the site's own traffic).
   function api(path) {
+    if (path !== "config" && path.indexOf("aud=") < 0) path += (path.indexOf("?") < 0 ? "?" : "&") + "aud=" + state.aud;
     return fetch("/api/" + path, { headers: { "X-Read-Key": state.key } }).then(function (r) {
       if (r.status === 401) { showLogin("Read key ไม่ถูกต้อง"); throw new Error("unauthorized"); }
       return r.json().then(function (b) {
@@ -75,10 +78,17 @@
     api("breakdown?dim=country_code&limit=8&days=" + d).then(function (rows) {
       $("#countries").innerHTML = bars(rows, "users", false);
     }).catch(noop);
+    api("breakdown?dim=player_type&aud=all&limit=8&days=" + d).then(function (rows) {
+      var names = { human: "คนจริง (แตะหรือกดแล้ว)", "": "ไม่มีป้าย (หน้าที่ยังไม่ส่งป้าย)", unknown: "เปิดแล้วยังไม่แตะอะไร",
+        owner: "เครื่องของเจ้าของ", our_bot: "บอทของเราเอง", outside_bot: "บอทภายนอก" };
+      rows.forEach(function (r) { r.value = names[r.value] || r.value; });
+      rows.sort(function (a, b) { return b.users - a.users; });
+      $("#who").innerHTML = bars(rows, "users", false);
+    }).catch(noop);
     api("breakdown?dim=device_type&limit=5&days=" + d).then(function (rows) {
       var colors = ["#1D4ED8", "#EA580C", "#6B7280", "#047857", "#7C3AED"];
       var total = rows.reduce(function (a, r) { return a + r.users; }, 0) || 1;
-      var names = { Mobile: "มือถือ", Desktop: "คอมพิวเตอร์", Tablet: "แท็บเล็ต", "": "ไม่ทราบ" };
+      var names = { Mobile: "มือถือ", Desktop: "คอมพิวเตอร์", Tablet: "แท็บเล็ต", Bot: "บอท", "": "ไม่ทราบ" };
       $("#devices").innerHTML = '<div class="stack">' + rows.map(function (r, i) {
         return '<div style="width:' + (r.users / total * 100) + "%;background:" + colors[i % 5] + '"></div>';
       }).join("") + '</div><div class="legend">' + rows.map(function (r, i) {
@@ -541,7 +551,8 @@
 
   function render() {
     $$(".tabs button").forEach(function (b) { b.classList.toggle("on", b.dataset.tab === state.tab); });
-    $$(".seg button").forEach(function (b) { b.classList.toggle("on", Number(b.dataset.days) === state.days); });
+    $$(".seg button[data-days]").forEach(function (b) { b.classList.toggle("on", Number(b.dataset.days) === state.days); });
+    $$(".seg button[data-aud]").forEach(function (b) { b.classList.toggle("on", b.dataset.aud === state.aud); });
     $$(".tab").forEach(function (t) { t.classList.toggle("hidden", t.id !== "tab-" + state.tab); });
     clearInterval(state.liveTimer);
     if (state.tab === "overview") { loadOverview(); loadInsights(); }
@@ -565,7 +576,14 @@
   }
 
   $$(".tabs button").forEach(function (b) { b.addEventListener("click", function () { state.tab = b.dataset.tab; render(); }); });
-  $$(".seg button").forEach(function (b) { b.addEventListener("click", function () { state.days = Number(b.dataset.days); render(); }); });
+  $$(".seg button[data-days]").forEach(function (b) { b.addEventListener("click", function () { state.days = Number(b.dataset.days); render(); }); });
+  $$(".seg button[data-aud]").forEach(function (b) {
+    b.addEventListener("click", function () {
+      state.aud = b.dataset.aud;
+      try { localStorage.setItem("gstats_aud", state.aud); } catch (e) {}
+      render();
+    });
+  });
   $$("[data-test]").forEach(function (b) { b.addEventListener("click", function () { sendTest(b.dataset.test); }); });
   $("#funnel-form").addEventListener("submit", function (e) { e.preventDefault(); saveFunnel(); runFunnel(); });
   $("#event-names").addEventListener("click", function (e) {

@@ -8,11 +8,24 @@ const offMs = (off) => off * 60000;
 const dayExpr = "date((ts + ?) / 1000, 'unixepoch')";
 const hourExpr = "strftime('%Y-%m-%d %H:00', (ts + ?) / 1000, 'unixepoch')";
 
-// Dimensions a breakdown may group by (column names, never user input).
+// Dimensions a breakdown may group by (column names or fixed expressions, never user input).
 export const DIMENSIONS = {
   pathname: "pathname", referrer_domain: "referrer_domain", utm_source: "utm_source",
   country_code: "country_code", device_type: "device_type", browser: "browser", event: "event",
+  utm_medium: "utm_medium", utm_campaign: "utm_campaign",
+  player_type: "COALESCE(json_extract(props, '$.player_type'), '')",
+  player_stage: "COALESCE(json_extract(props, '$.player_stage'), '')",
 };
+
+// Who is counted. "real" leaves out bots (by user agent or a scripted browser)
+// and traffic a site marks as its own with the player_type property: the
+// owner's devices, the site's own automation and bots it spotted itself.
+// "all" counts everything. Fixed SQL, never user input.
+export const INTERNAL_TYPES = ["owner", "our_bot", "outside_bot"];
+export function audSQL(aud) {
+  if (aud !== "real") return "";
+  return ` AND device_type != 'Bot' AND COALESCE(json_extract(props, '$.player_type'), '') NOT IN (${INTERNAL_TYPES.map((t) => `'${t}'`).join(", ")})`;
+}
 
 async function all(db, sql, ...args) {
   const res = await db.prepare(sql).bind(...args).all();
@@ -25,15 +38,15 @@ async function first(db, sql, ...args) {
 
 // A bounce is a session with one page view and no game or custom event, so a
 // player who stays on one page and plays is not counted as bouncing.
-export async function overview(db, appId, r) {
+export async function overview(db, appId, r, aud = "all") {
   const a = await first(db,
     `SELECT COUNT(DISTINCT distinct_id) AS v, COALESCE(SUM(event = '$pageview'), 0) AS pv, COUNT(*) AS e
-     FROM events WHERE app_id = ? AND ts >= ? AND ts < ?`, appId, r.from, r.to);
+     FROM events WHERE app_id = ?${audSQL(aud)} AND ts >= ? AND ts < ?`, appId, r.from, r.to);
   const s = await first(db,
     `SELECT COUNT(*) AS n, COALESCE(SUM(pv <= 1 AND ce = 0), 0) AS b, AVG((en - st) / 1000.0) AS avg
      FROM (SELECT session_id, MIN(ts) AS st, MAX(ts) AS en, SUM(event = '$pageview') AS pv,
                   SUM(substr(event, 1, 1) != '$') AS ce
-           FROM events WHERE app_id = ? AND ts >= ? AND ts < ? AND session_id != ''
+           FROM events WHERE app_id = ?${audSQL(aud)} AND ts >= ? AND ts < ? AND session_id != ''
            GROUP BY session_id)`, appId, r.from, r.to);
   const n = s.n || 0;
   return {
@@ -42,28 +55,28 @@ export async function overview(db, appId, r) {
   };
 }
 
-export async function activeNow(db, appId, now) {
-  const r = await first(db, "SELECT COUNT(DISTINCT distinct_id) AS n FROM events WHERE app_id = ? AND ts > ?", appId, now - 5 * 60000);
+export async function activeNow(db, appId, now, aud = "all") {
+  const r = await first(db, `SELECT COUNT(DISTINCT distinct_id) AS n FROM events WHERE app_id = ?${audSQL(aud)} AND ts > ?`, appId, now - 5 * 60000);
   return r.n || 0;
 }
 
-export async function trend(db, appId, r, event, interval, off) {
+export async function trend(db, appId, r, event, interval, off, aud = "all") {
   const bucket = interval === "hour" ? hourExpr : dayExpr;
   const rows = await all(db,
     `SELECT ${bucket} AS t, COUNT(*) AS events, COUNT(DISTINCT distinct_id) AS users
-     FROM events WHERE app_id = ? AND ts >= ? AND ts < ? AND (? = '' OR event = ?)
+     FROM events WHERE app_id = ?${audSQL(aud)} AND ts >= ? AND ts < ? AND (? = '' OR event = ?)
      GROUP BY t`, offMs(off), appId, r.from, r.to, event, event);
   const got = {};
   for (const x of rows) got[x.t] = x;
   return fillSeries(got, r, interval, off);
 }
 
-export async function breakdown(db, appId, r, dim, event, limit) {
+export async function breakdown(db, appId, r, dim, event, limit, aud = "all") {
   const col = DIMENSIONS[dim];
   if (!col) throw new Error("unknown dim");
   const rows = await all(db,
     `SELECT ${col} AS value, COUNT(*) AS events, COUNT(DISTINCT distinct_id) AS users
-     FROM events WHERE app_id = ? AND ts >= ? AND ts < ? AND (? = '' OR event = ?)
+     FROM events WHERE app_id = ?${audSQL(aud)} AND ts >= ? AND ts < ? AND (? = '' OR event = ?)
      GROUP BY value ORDER BY events DESC LIMIT ?`, appId, r.from, r.to, event, event, limit);
   return rows.map((x) => ({ value: x.value ?? "", events: x.events, users: x.users }));
 }
@@ -71,13 +84,13 @@ export async function breakdown(db, appId, r, dim, event, limit) {
 // eventNames lists event names, most frequent first, with "order": the
 // average position of the event among each user's first occurrences
 // (1 = usually first). The dashboard uses it to guess funnel steps in order.
-export async function eventNames(db, appId, r, limit = 100) {
-  const rows = await breakdown(db, appId, r, "event", "", limit);
+export async function eventNames(db, appId, r, limit = 100, aud = "all") {
+  const rows = await breakdown(db, appId, r, "event", "", limit, aud);
   if (!rows.length) return rows;
   const ord = await all(db,
     `WITH f AS (
        SELECT distinct_id AS d, event AS e, MIN(ts) AS t FROM events
-       WHERE app_id = ? AND ts >= ? AND ts < ? GROUP BY d, e
+       WHERE app_id = ?${audSQL(aud)} AND ts >= ? AND ts < ? GROUP BY d, e
      ), n AS (
        SELECT e, ROW_NUMBER() OVER (PARTITION BY d ORDER BY t) AS rn FROM f
      )
@@ -88,10 +101,10 @@ export async function eventNames(db, appId, r, limit = 100) {
 
 // funnel counts users who did the steps in order within window seconds,
 // like ClickHouse windowFunnel: the deepest step reached from any start.
-export async function funnel(db, appId, r, steps, window) {
+export async function funnel(db, appId, r, steps, window, aud = "all") {
   const rows = await all(db,
     `SELECT distinct_id AS d, event AS e, ts FROM events
-     WHERE app_id = ? AND ts >= ? AND ts < ? AND event IN (${steps.map(() => "?").join(", ")})
+     WHERE app_id = ?${audSQL(aud)} AND ts >= ? AND ts < ? AND event IN (${steps.map(() => "?").join(", ")})
      ORDER BY distinct_id, ts LIMIT 500000`, appId, r.from, r.to, ...steps);
   const atLevel = new Array(steps.length + 1).fill(0);
   let i = 0;
@@ -124,17 +137,17 @@ export function funnelLevel(evs, steps, windowMs) {
 }
 
 // retention returns weekly cohorts by first-seen week.
-export async function retention(db, appId, now, weeks, off) {
+export async function retention(db, appId, now, weeks, off, aud = "all") {
   const from = localMonday(now, off) - 7 * (weeks - 1) * DAY;
   const fromDay = localDay(from, off);
   const o = offMs(off);
   const rows = await all(db,
     `WITH cohort AS (
        SELECT distinct_id, date((MIN(ts) + ?) / 1000, 'unixepoch', 'weekday 0', '-6 days') AS cw
-       FROM events WHERE app_id = ? GROUP BY distinct_id HAVING cw >= ?
+       FROM events WHERE app_id = ?${audSQL(aud)} GROUP BY distinct_id HAVING cw >= ?
      ), days AS (
        SELECT DISTINCT distinct_id, date((ts + ?) / 1000, 'unixepoch') AS d
-       FROM events WHERE app_id = ? AND ts >= ?
+       FROM events WHERE app_id = ?${audSQL(aud)} AND ts >= ?
      )
      SELECT c.cw AS w,
             CAST(ROUND((julianday(date(days.d, 'weekday 0', '-6 days')) - julianday(c.cw)) / 7) AS INTEGER) AS n,
@@ -154,10 +167,10 @@ export async function retention(db, appId, now, weeks, off) {
   return out;
 }
 
-export async function live(db, appId, now, limit) {
+export async function live(db, appId, now, limit, aud = "all") {
   const rows = await all(db,
     `SELECT ts, event, distinct_id, pathname, country_code, device_type, props FROM events
-     WHERE app_id = ? AND ts > ? ORDER BY ts DESC LIMIT ?`, appId, now - DAY, limit);
+     WHERE app_id = ?${audSQL(aud)} AND ts > ? ORDER BY ts DESC LIMIT ?`, appId, now - DAY, limit);
   return rows.map((x) => ({
     timestamp: new Date(x.ts).toISOString(), event: x.event, distinct_id: x.distinct_id, pathname: x.pathname,
     country: x.country_code, device: x.device_type, properties: x.props,
@@ -167,7 +180,7 @@ export async function live(db, appId, now, limit) {
 // visits groups sessions that started in r by day, landing page and
 // first-touch source. SQLite returns the other columns from the row that
 // holds MIN(ts), which gives first-touch values without argMin.
-export async function visits(db, appId, r, off) {
+export async function visits(db, appId, r, off, aud = "all") {
   const rows = await all(db,
     `SELECT date((st + ?) / 1000, 'unixepoch') AS d, landing, ref, src, um, COUNT(*) AS sessions, SUM(bounced) AS bounces
      FROM (
@@ -175,7 +188,7 @@ export async function visits(db, appId, r, off) {
               utm_source AS src, utm_medium AS um,
               (SUM(event = '$pageview') <= 1 AND SUM(substr(event, 1, 1) != '$') = 0) AS bounced
        FROM events
-       WHERE app_id = ? AND ts >= ? AND ts < ? AND session_id != '' AND event NOT IN ('$web_vitals', '$pageleave')
+       WHERE app_id = ?${audSQL(aud)} AND ts >= ? AND ts < ? AND session_id != '' AND event NOT IN ('$web_vitals', '$pageleave')
        GROUP BY session_id
        HAVING st >= ?
      )
@@ -187,11 +200,11 @@ export async function visits(db, appId, r, off) {
 }
 
 // vitals returns p75 Core Web Vitals from $web_vitals events.
-export async function vitals(db, appId, r) {
+export async function vitals(db, appId, r, aud = "all") {
   const rows = await all(db,
     `SELECT device_type AS device, pathname AS page,
             ${VITAL_NAMES.map((m) => `json_extract(props, '$.${m}') AS ${m}`).join(", ")}
-     FROM events WHERE app_id = ? AND ts >= ? AND ts < ? AND event = '$web_vitals' LIMIT 100000`, appId, r.from, r.to);
+     FROM events WHERE app_id = ?${audSQL(aud)} AND ts >= ? AND ts < ? AND event = '$web_vitals' LIMIT 100000`, appId, r.from, r.to);
   const group = (keyOf, limit) => {
     const g = new Map();
     for (const x of rows) {
