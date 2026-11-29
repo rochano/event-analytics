@@ -33,7 +33,10 @@ gstats ดึงตัวเลขของเพจ Facebook และบัญ
 3. ใส่ **Valid OAuth Redirect URIs**: `https://<โดเมน gstats>/api/social/facebook/callback`
 4. **App settings > Basic**: ใส่ Privacy Policy URL `https://<โดเมน gstats>/privacy.html`,
    User data deletion URL `https://<โดเมน gstats>/privacy.html#delete` และ App domain
-5. คัดลอก **App ID** และ **App secret**
+5. ถ้าเมนูเขียนว่า **Facebook Login for Business** ไปที่ **Configurations > Create configuration**
+   ตั้งชื่อ เลือก General > User access token > ติ๊ก `pages_show_list`, `pages_read_engagement`, `read_insights` แล้ว Create
+   คัดลอก **Configuration ID** (Login for Business ไม่สนใจ scope ต้องใช้ configuration แทน)
+6. คัดลอก **App ID** และ **App secret**
 
 ## 3. ตั้งค่า Threads
 
@@ -53,6 +56,7 @@ Cloudflare > Workers & Pages > โปรเจกต์ gstats > Settings > Vari
 
 - `META_APP_ID`, `META_APP_SECRET`
 - `THREADS_APP_ID`, `THREADS_APP_SECRET`
+- `META_CONFIG_ID` (ถ้าทำข้อ 2.5) ใส่เป็น Text ธรรมดาได้ ไม่ใช่ความลับ
 
 แล้ว deploy ใหม่ ตรวจที่ `/healthz` ต้องเห็น `facebook: on` และ `threads: on`
 
