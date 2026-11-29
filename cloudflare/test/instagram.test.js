@@ -7,47 +7,51 @@ const DAY = 86400_000;
 const day = (ms) => new Date(ms).toISOString().slice(0, 10);
 const ok = (j) => new Response(JSON.stringify(j), { status: 200, headers: { "Content-Type": "application/json" } });
 
-function fakeIG(state = {}) {
-  const calls = [];
-  const fetchFn = async (url, init = {}) => {
+// fakeGraph answers graph.facebook.com for Facebook Login + Instagram on a Page.
+function fakeGraph(opts = {}) {
+  const fetchFn = async (url) => {
     const u = new URL(String(url));
-    calls.push(u.pathname);
+    assert.equal(u.host, "graph.facebook.com");
     const q = u.searchParams;
-    if (u.host === "api.instagram.com" && u.pathname === "/oauth/access_token") {
-      const p = new URLSearchParams(String(init.body));
-      assert.equal(p.get("client_id"), "789");
-      assert.equal(p.get("code"), "icode");
-      assert.equal(p.get("redirect_uri"), "https://a.pages.dev/api/social/instagram/callback");
-      return ok({ data: [{ access_token: "ig_short", user_id: "17841", permissions: "instagram_business_basic" }] });
+    const path = u.pathname.replace("/v25.0", "");
+    if (path === "/oauth/access_token") {
+      if (q.get("code")) {
+        assert.equal(q.get("redirect_uri"), "https://a.pages.dev/api/social/instagram/callback");
+        return ok({ access_token: "short_user" });
+      }
+      return ok({ access_token: "long_user" });
     }
-    assert.equal(u.host, "graph.instagram.com");
-    if (u.pathname === "/access_token") {
-      assert.equal(q.get("grant_type"), "ig_exchange_token");
-      assert.equal(q.get("access_token"), "ig_short");
-      return ok({ access_token: "ig_long", expires_in: 5184000 });
+    if (path === "/me/accounts") {
+      return ok({ data: [
+        { id: "222", name: "No IG Page", access_token: "page_222" },
+        { id: "111", name: "Chess Game TH", access_token: "page_111" },
+      ] });
     }
-    if (u.pathname === "/refresh_access_token") {
-      state.refreshed = true;
-      return ok({ access_token: "ig_new", expires_in: 5184000 });
+    const tok = q.get("access_token");
+    if (path === "/222") return ok({ id: "222" });
+    if (path === "/111") {
+      assert.equal(tok, "page_111");
+      if (opts.noIG) return ok({ id: "111" });
+      return ok({ id: "111", instagram_business_account: { id: "1784", username: "chessgameth", followers_count: 20 } });
     }
-    const path = u.pathname.replace("/v23.0", "");
-    if (path === "/me") return ok({ user_id: "17841", username: "chessgameth", followers_count: 21, media_count: 2 });
-    if (path === "/me/insights" && q.get("metric") === "reach") {
+    assert.equal(tok, "page_111", "Instagram calls use the Page token");
+    if (path === "/1784") return ok({ username: "chessgameth", followers_count: 21, media_count: 2 });
+    if (path === "/1784/insights" && q.get("metric") === "reach") {
       const values = [];
       for (let t = Number(q.get("since")) * 1000 + DAY; t <= Number(q.get("until")) * 1000; t += DAY) values.push({ value: 5, end_time: day(t) + "T08:00:00+0000" });
       return ok({ data: [{ name: "reach", period: "day", values }] });
     }
-    if (path === "/me/insights") {
+    if (path === "/1784/insights") {
       assert.equal(q.get("metric_type"), "total_value");
       return ok({ data: q.get("metric").split(",").map((name) => ({ name, total_value: { value: name === "views" ? 300 : 4 } })) });
     }
-    if (path === "/me/media") {
+    if (path === "/1784/media") {
       return ok({ data: [{ id: "m1", caption: "Pawn EP.1", media_type: "VIDEO", media_product_type: "REELS", permalink: "https://www.instagram.com/reel/m1/", timestamp: "2026-11-28T10:00:00+0000", like_count: 7, comments_count: 2 }] });
     }
     if (path === "/m1/insights") return ok({ data: [{ name: "views", values: [{ value: 120 }] }, { name: "reach", values: [{ value: 90 }] }, { name: "saved", values: [{ value: 3 }] }, { name: "shares", values: [{ value: 1 }] }] });
-    throw new Error("unexpected " + u.host + u.pathname);
+    throw new Error("unexpected " + path);
   };
-  return { calls, fetchFn };
+  return { fetchFn };
 }
 
 async function call(e, method, path, { key = "rk_test", admin, now } = {}) {
@@ -60,19 +64,29 @@ async function call(e, method, path, { key = "rk_test", admin, now } = {}) {
   return { status: res.status, data: j.data, error: j.error };
 }
 
-test("instagram: connect, daily reach, window totals, posts, token refresh", async (t) => {
-  const now = Date.parse("2026-11-30T09:00:00Z");
-  const st = {};
-  t.mock.method(globalThis, "fetch", fakeIG(st).fetchFn);
-  const e = { DB: fakeD1(), PROJECTS: "2|pk_test|rk_test|*|||395|Chess", TZ_OFFSET_MINUTES: "420", ADMIN_KEY: "admin_secret", INSTAGRAM_APP_ID: "789", INSTAGRAM_APP_SECRET: "isecret" };
+const env = () => ({ DB: fakeD1(), PROJECTS: "2|pk_test|rk_test|*|||395|Chess", TZ_OFFSET_MINUTES: "420", ADMIN_KEY: "admin_secret", META_APP_ID: "123", META_APP_SECRET: "msecret", META_CONFIG_ID: "cfg1" });
 
-  let r = await call(e, "POST", "admin/social/instagram/2/connect", { admin: "admin_secret", now });
+async function connect(e, now) {
+  const r = await call(e, "POST", "admin/social/instagram/2/connect", { admin: "admin_secret", now });
   assert.equal(r.status, 200, r.error);
   const auth = new URL(r.data.url);
-  assert.equal(auth.host, "www.instagram.com");
-  assert.match(auth.searchParams.get("scope"), /instagram_business_manage_insights/);
-  r = await call(e, "GET", `social/instagram/callback?code=icode&state=${encodeURIComponent(auth.searchParams.get("state"))}`, { key: "", now });
+  assert.equal(auth.host, "www.facebook.com");
+  assert.equal(auth.searchParams.get("config_id"), "cfg1");
+  return call(e, "GET", `social/instagram/callback?code=icode&state=${encodeURIComponent(auth.searchParams.get("state"))}`, { key: "", now });
+}
+
+test("instagram: connect through a Page, daily reach, window totals, posts", async (t) => {
+  const now = Date.parse("2026-11-30T09:00:00Z");
+  t.mock.method(globalThis, "fetch", fakeGraph().fetchFn);
+  const e = env();
+  e.META_IG_CONFIG_ID = "igcfg";
+  let r = await call(e, "POST", "admin/social/instagram/2/connect", { admin: "admin_secret", now });
+  assert.equal(new URL(r.data.url).searchParams.get("config_id"), "igcfg");
+  delete e.META_IG_CONFIG_ID;
+
+  r = await connect(e, now);
   assert.match(r.location, /social=instagram/);
+  assert.match(r.location, /chessgameth/);
 
   r = await call(e, "GET", "social?days=7", { now });
   const ig = r.data.instagram;
@@ -85,9 +99,11 @@ test("instagram: connect, daily reach, window totals, posts, token refresh", asy
   assert.equal(ig.window_totals.views, 300);
   assert.equal(ig.posts[0].views, 120);
   assert.equal(ig.posts[0].likes, 7);
-  assert.ok(!st.refreshed);
+  assert.equal(r.data.facebook.linked, false, "instagram has its own link");
+});
 
-  r = await call(e, "POST", "social/sync", { now: now + 8 * DAY });
-  assert.equal(r.data.instagram.error, "");
-  assert.ok(st.refreshed, "a week-old token is refreshed");
+test("instagram: a Page without a linked Instagram account explains what to do", async (t) => {
+  t.mock.method(globalThis, "fetch", fakeGraph({ noIG: true }).fetchFn);
+  const r = await connect(env(), Date.parse("2026-11-30T09:00:00Z"));
+  assert.match(decodeURIComponent(r.location), /social_error=.*Instagram/);
 });

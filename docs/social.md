@@ -70,16 +70,16 @@ Cloudflare > Workers & Pages > โปรเจกต์ gstats > Settings > Vari
 
 ## Instagram
 
-ต้องเป็นบัญชี Instagram แบบมืออาชีพ (Creator หรือ ธุรกิจ) ไม่ต้องผูกกับเพจ Facebook
+ต้องเป็นบัญชี Instagram แบบมืออาชีพ (Creator หรือ ธุรกิจ) ที่ **ผูกกับเพจ Facebook** แล้ว
+แอป Meta ที่สร้างใหม่ใช้ Instagram Login แยกไม่ได้แล้ว Meta ให้ใช้ Facebook Login for Business แทน จึงใช้แอปและ secret เดิมของ Facebook
 
-1. แอป Meta เดิม > **Use cases** > **Add use case** > **Manage messaging & content on Instagram** (Instagram API)
-2. ในหน้า use case > **API setup with Instagram login** จด Instagram app ID และ Instagram app secret
-3. **Set up Instagram business login** > Business login settings > OAuth redirect URI: `https://<โดเมน>/api/social/instagram/callback`
-4. **App roles > Roles > Add People > Instagram Tester** ใส่ชื่อบัญชี IG แล้วไปกดยอมรับในแอป IG: การตั้งค่า > เว็บไซต์และแอป > คำเชิญผู้ทดสอบ
-5. ใส่ Cloudflare `INSTAGRAM_APP_ID` และ `INSTAGRAM_APP_SECRET` แล้ว deploy ใหม่ (`/healthz` ต้องเห็น `instagram: on`)
-6. หน้า admin > **Instagram: เชื่อม**
+1. แอป Meta เดิม > **Use cases** > **Add use cases** > **Manage messaging & content on Instagram** (ระบบจะให้ผูกแอปกับ business portfolio)
+2. ใน use case นั้น > Permissions and features > **Add** `instagram_basic` และ `instagram_manage_insights`
+3. Facebook Login for Business > **Configurations** > แก้ configuration เดิม > Permissions > เพิ่ม `instagram_basic` และ `instagram_manage_insights`
+4. Facebook Login for Business > **Settings** > Valid OAuth Redirect URIs เพิ่ม `https://<โดเมน>/api/social/instagram/callback`
+5. หน้า admin > **Instagram: เชื่อม** แล้วเลือกเพจและบัญชี IG ที่ผูกกัน
 
-token อยู่ได้ 60 วัน gstats ต่ออายุเองทุกครั้งที่ดึงถ้าเกิน 7 วัน (ตัวปลุกรายวันทำให้ไม่หมดอายุ)
+ใช้ token ของเพจซึ่งไม่หมดอายุ
 
 ## TikTok
 

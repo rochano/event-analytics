@@ -8,7 +8,8 @@
 //             last 7, 28 and 90 days, and the latest posts with their numbers
 //   instagram: followers, daily reach, views/likes/comments/shares/saves for
 //             the last 7 and 28 days, and the latest posts with their numbers
-//             (professional accounts only, via Instagram Login)
+//             (a professional account linked to a Facebook Page; signs in with
+//             Facebook Login for Business, the same Meta app as facebook)
 //   tiktok:   followers, total likes, video count and the latest videos with
 //             views, likes, comments and shares. TikTok only gives running
 //             totals, so each sync keeps that day's totals and the report
@@ -55,8 +56,7 @@ const REFRESH_AFTER_MS = 7 * DAY;
 const GRAPH = "https://graph.facebook.com/v25.0";
 const THREADS = "https://graph.threads.net/v1.0";
 const TIKTOK = "https://open.tiktokapis.com/v2";
-const IG = "https://graph.instagram.com/v23.0";
-const IG_SCOPES = "instagram_business_basic,instagram_business_manage_insights";
+const IG_SCOPES = "instagram_basic,instagram_manage_insights,pages_show_list,pages_read_engagement,business_management";
 const IG_WINDOWS = [7, 28]; // Instagram allows at most 30 days per request
 const IG_FIRST_DAYS = 30;
 const TIKTOK_SCOPES = "user.info.basic,user.info.profile,user.info.stats,video.list";
@@ -89,7 +89,7 @@ export class SocialError extends Error {
 export function client(env, provider) {
   const [idKey, secretKey] = provider === "threads" ? ["THREADS_APP_ID", "THREADS_APP_SECRET"]
     : provider === "tiktok" ? ["TIKTOK_CLIENT_KEY", "TIKTOK_CLIENT_SECRET"]
-    : provider === "instagram" ? ["INSTAGRAM_APP_ID", "INSTAGRAM_APP_SECRET"] : ["META_APP_ID", "META_APP_SECRET"];
+    : ["META_APP_ID", "META_APP_SECRET"]; // facebook and instagram
   const id = String(env[idKey] || "").trim();
   const secret = String(env[secretKey] || "").trim();
   return id && secret ? { id, secret } : null;
@@ -98,7 +98,7 @@ export function client(env, provider) {
 const needClient = (env, provider) => {
   const c = client(env, provider);
   if (!c) {
-    const keys = { threads: "THREADS_APP_ID และ THREADS_APP_SECRET", tiktok: "TIKTOK_CLIENT_KEY และ TIKTOK_CLIENT_SECRET", instagram: "INSTAGRAM_APP_ID และ INSTAGRAM_APP_SECRET" }[provider] || "META_APP_ID และ META_APP_SECRET";
+    const keys = { threads: "THREADS_APP_ID และ THREADS_APP_SECRET", tiktok: "TIKTOK_CLIENT_KEY และ TIKTOK_CLIENT_SECRET" }[provider] || "META_APP_ID และ META_APP_SECRET";
     throw new SocialError(503, `ยังไม่ได้ตั้ง ${keys} ใน Cloudflare`);
   }
   return c;
@@ -109,11 +109,6 @@ export const redirectUri = (origin, provider) => `${origin}/api/social/${provide
 export async function authUrl(env, origin, provider, appId, now = Date.now()) {
   const c = needClient(env, provider);
   const state = await makeState(String(env.ADMIN_KEY).trim(), appId, now);
-  if (provider === "instagram") {
-    return "https://www.instagram.com/oauth/authorize?" + new URLSearchParams({
-      client_id: c.id, redirect_uri: redirectUri(origin, provider), scope: IG_SCOPES, response_type: "code", state,
-    });
-  }
   if (provider === "tiktok") {
     return "https://www.tiktok.com/v2/auth/authorize/?" + new URLSearchParams({
       client_key: c.id, redirect_uri: redirectUri(origin, provider), scope: TIKTOK_SCOPES, response_type: "code", state,
@@ -126,10 +121,12 @@ export async function authUrl(env, origin, provider, appId, now = Date.now()) {
   }
   // Facebook Login for Business apps ignore scope and take the permissions
   // from a login configuration instead (META_CONFIG_ID).
-  const configId = String(env.META_CONFIG_ID || "").trim();
+  // Instagram uses the same login; META_IG_CONFIG_ID can name a separate
+  // configuration, otherwise META_CONFIG_ID must include the Instagram permissions.
+  const configId = String((provider === "instagram" && env.META_IG_CONFIG_ID) || env.META_CONFIG_ID || "").trim();
   return "https://www.facebook.com/v25.0/dialog/oauth?" + new URLSearchParams({
     client_id: c.id, redirect_uri: redirectUri(origin, provider), response_type: "code", state,
-    ...(configId ? { config_id: configId } : { scope: FB_SCOPES }),
+    ...(configId ? { config_id: configId } : { scope: provider === "instagram" ? IG_SCOPES : FB_SCOPES }),
   });
 }
 
@@ -248,21 +245,6 @@ export async function finishConnect(env, origin, provider, code, state, now = Da
   await ensureSocial(db);
   const redirect = redirectUri(origin, provider);
 
-  if (provider === "instagram") {
-    const short = await metaJSON("https://api.instagram.com/oauth/access_token", {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({ client_id: c.id, client_secret: c.secret, grant_type: "authorization_code", redirect_uri: redirect, code }),
-    });
-    const shortToken = short.access_token || short.data?.[0]?.access_token;
-    const long = await metaJSON("https://graph.instagram.com/access_token?" + q({ grant_type: "ig_exchange_token", client_secret: c.secret, access_token: shortToken }));
-    const me = await metaJSON(`${IG}/me?` + q({ fields: "user_id,username,account_type,followers_count", access_token: long.access_token }));
-    await saveLink(db, appId, provider, {
-      account_id: String(me.user_id || me.id), name: me.username || "", token: await seal(c.secret, long.access_token), token_at: now, followers: me.followers_count || 0,
-    });
-    return { appId, name: me.username || "" };
-  }
-
   if (provider === "tiktok") {
     const t = await tiktokToken(c, { code, grant_type: "authorization_code", redirect_uri: redirect });
     const u = await tiktokUser(t.access_token);
@@ -291,6 +273,7 @@ export async function finishConnect(env, origin, provider, code, state, now = Da
   // Pages owned by a business portfolio can be missing from /me/accounts.
   // The token still lists the Pages the person picked, so ask for each one.
   if (!pages.length) pages = await grantedPages(c, long.access_token);
+  if (provider === "instagram") return connectInstagram(c, db, appId, pages, long.access_token, now);
   if (!pages.length) throw new SocialError(404, "บัญชีนี้ยังไม่ได้ดูแลเพจไหน หรือไม่ได้เลือกเพจตอนอนุญาต ลองกดเชื่อมใหม่แล้วเลือกเพจ");
   const p = pages[0];
   const choices = pages.map((x) => ({ id: String(x.id), name: x.name || "", token: x.access_token, followers: x.followers_count || 0 }));
@@ -299,6 +282,24 @@ export async function finishConnect(env, origin, provider, code, state, now = Da
     choices: await seal(c.secret, JSON.stringify(choices)), followers: p.followers_count || 0,
   });
   return { appId, name: p.name || "" };
+}
+
+// connectInstagram finds the Instagram professional account linked to one of
+// the person's Pages and keeps that Page's token (it does not expire).
+async function connectInstagram(c, db, appId, pages, userToken, now) {
+  if (!pages.length) pages = await grantedPages(c, userToken);
+  for (const p of pages) {
+    let ig = null;
+    try {
+      ig = (await metaJSON(`${GRAPH}/${p.id}?` + q({ fields: "instagram_business_account{id,username,followers_count}", access_token: p.access_token }))).instagram_business_account;
+    } catch {}
+    if (!ig?.id) continue;
+    await saveLink(db, appId, "instagram", {
+      account_id: String(ig.id), name: ig.username || "", token: await seal(c.secret, p.access_token), token_at: now, followers: ig.followers_count || 0,
+    });
+    return { appId, name: ig.username || "" };
+  }
+  throw new SocialError(404, "ไม่พบบัญชี Instagram แบบมืออาชีพที่ผูกกับเพจ Facebook ที่เลือก ผูก IG กับเพจก่อน (แอป Instagram > การตั้งค่า > ศูนย์บัญชี หรือ เพจ Facebook > การตั้งค่า > บัญชีที่เชื่อมโยง) แล้วกดเชื่อมใหม่และเลือกทั้งเพจและบัญชี IG");
 }
 
 async function grantedPages(c, userToken) {
@@ -464,9 +465,10 @@ async function refreshThreads(c, link, token, now) {
 
 const IG_TOTALS = ["views", "likes", "comments", "shares", "saves", "total_interactions"];
 
-async function syncInstagram(token, from, to, today) {
-  const ins = (params) => metaJSON(`${IG}/me/insights?` + q({ ...params, access_token: token }));
-  const me = await metaJSON(`${IG}/me?` + q({ fields: "username,followers_count,media_count", access_token: token }));
+async function syncInstagram(token, igId, from, to, today) {
+  const IG = GRAPH;
+  const ins = (params) => metaJSON(`${IG}/${igId}/insights?` + q({ ...params, access_token: token }));
+  const me = await metaJSON(`${IG}/${igId}?` + q({ fields: "username,followers_count,media_count", access_token: token }));
   const until = String(unix(addDays(to, 1)));
   const reach = await ins({ metric: "reach", period: "day", since: String(unix(from)), until });
   const totals = {};
@@ -480,7 +482,7 @@ async function syncInstagram(token, from, to, today) {
       totals[n] = {};
     }
   }
-  const list = (await metaJSON(`${IG}/me/media?` + q({ fields: "id,caption,media_type,media_product_type,permalink,timestamp,like_count,comments_count", limit: "10", access_token: token }))).data || [];
+  const list = (await metaJSON(`${IG}/${igId}/media?` + q({ fields: "id,caption,media_type,media_product_type,permalink,timestamp,like_count,comments_count", limit: "10", access_token: token }))).data || [];
   const posts = [];
   for (const p of list) {
     let m = {};
@@ -497,12 +499,6 @@ async function syncInstagram(token, from, to, today) {
     });
   }
   return { name: me.username || "", followers: me.followers_count || 0, rows: insightRows(reach.data, from, to), extra: { totals, posts, media_count: me.media_count || 0 } };
-}
-
-async function refreshInstagram(c, link, token, now) {
-  if (now - link.token_at < REFRESH_AFTER_MS) return null;
-  const j = await metaJSON("https://graph.instagram.com/refresh_access_token?" + q({ grant_type: "ig_refresh_token", access_token: token }));
-  return j.access_token ? { token: j.access_token, sealed: await seal(c.secret, j.access_token) } : null;
 }
 
 // syncTikTok returns today's running totals and the latest videos. A token
@@ -580,9 +576,7 @@ export async function syncProject(env, appId, provider, now = Date.now()) {
       set.name = got.name;
       span = [today, today]; // keep earlier days' totals
     } else if (provider === "instagram") {
-      const r = await refreshInstagram(c, link, token, now);
-      if (r) Object.assign(set, { token: r.sealed, token_at: now }), (token = r.token);
-      got = await syncInstagram(token, from, today, today);
+      got = await syncInstagram(token, link.account_id, from, today, today);
       set.name = got.name || link.name;
     } else if (provider === "threads") {
       const r = await refreshThreads(c, link, token, now);

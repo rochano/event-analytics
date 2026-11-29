@@ -85,8 +85,7 @@ Dashboard และ SDK เป็นตัวเดียวกับเวอ�
 | `META_CONFIG_ID` | Variable | Configuration ID ของ Facebook Login for Business (ถ้าแอปใช้ Login for Business) |
 | `THREADS_APP_ID` | Secret | Threads app ID (อยู่ในแอป Meta เดียวกัน แต่เป็นคนละเลข) |
 | `THREADS_APP_SECRET` | Secret | Threads app secret |
-| `INSTAGRAM_APP_ID` | Secret | Instagram app ID (อยู่ในแอป Meta เดียวกัน ใน use case Instagram API, คนละเลขกับ App ID หลัก) |
-| `INSTAGRAM_APP_SECRET` | Secret | Instagram app secret |
+| `META_IG_CONFIG_ID` | Variable | (ไม่บังคับ) configuration ID แยกสำหรับ Instagram ถ้าไม่ใส่จะใช้ `META_CONFIG_ID` ซึ่งต้องมีสิทธิ์ instagram_basic และ instagram_manage_insights |
 | `TIKTOK_CLIENT_KEY` | Secret | Client key ของแอปใน TikTok for Developers (ดู [social.md](social.md)) |
 | `TIKTOK_CLIENT_SECRET` | Secret | Client secret ของแอป TikTok |
 
