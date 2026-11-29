@@ -80,6 +80,10 @@ Dashboard และ SDK เป็นตัวเดียวกับเวอ�
 | `GOOGLE_SERVICE_ACCOUNT` | Secret | JSON key ของ Google service account สำหรับดึง Search Console และ GA4 เข้าแท็บ SEO ดู [google-search-console.md](google-search-console.md) |
 | `GOOGLE_OAUTH_CLIENT_ID` | Secret | OAuth client (Web application) สำหรับเชื่อมช่อง YouTube ดู [youtube.md](youtube.md) |
 | `GOOGLE_OAUTH_CLIENT_SECRET` | Secret | client secret ของ OAuth client ด้านบน |
+| `META_APP_ID` | Secret | App ID ของแอป Meta สำหรับเชื่อม Facebook Page ดู [social.md](social.md) |
+| `META_APP_SECRET` | Secret | App secret ของแอป Meta |
+| `THREADS_APP_ID` | Secret | Threads app ID (อยู่ในแอป Meta เดียวกัน แต่เป็นคนละเลข) |
+| `THREADS_APP_SECRET` | Secret | Threads app secret |
 
 - **`/account.html`** ลูกค้าสมัครด้วยอีเมลและรหัสผ่าน สร้างโปรเจกต์ (สูงสุด 10) ได้ key และโค้ดพร้อมใช้ เห็นเฉพาะโปรเจกต์ของตัวเอง และดูว่าใช้ event ไปเท่าไรในเดือนนี้
 - **`/admin.html`** ผู้ดูแลเห็นทุกโปรเจกต์ เพิ่มโปรเจกต์ที่ไม่มีโควตา (สำหรับเกมของคุณเอง) และเปลี่ยนโควตาของลูกค้าแต่ละคน เช่นหลังลูกค้าจ่ายเงิน

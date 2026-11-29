@@ -14,6 +14,7 @@ import { addUsage, forgetUsage, monthOf, overQuota } from "./usage.js";
 import { ACCOUNTS_SCHEMA } from "./accounts.js";
 import * as google from "./google.js";
 import * as youtube from "./youtube.js";
+import * as social from "./social.js";
 
 const json = (status, body, headers = {}) =>
   new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json", ...headers } });
@@ -125,6 +126,8 @@ export async function handleApi(request, env, now = Date.now(), waitUntil = (p) 
   if (route === "admin" || route.startsWith("admin/")) return handleAdmin(request, env, route.slice(6), now);
   if (route.startsWith("account/")) return handleAccount(request, env, route.slice(8), now);
   if (route === "youtube/callback") return youtubeCallback(request, env, now);
+  const sc = /^social\/(facebook|threads)\/callback$/.exec(route);
+  if (sc) return socialCallback(request, env, sc[1], now);
   const key = request.headers.get("X-Read-Key") || url.searchParams.get("key") || "";
   const proj = key ? await byReadKey(env, key) : null;
   if (!proj) return json(401, { error: "invalid read key" });
@@ -135,6 +138,7 @@ export async function handleApi(request, env, now = Date.now(), waitUntil = (p) 
   }
   if (route === "google" || route === "google/sync") return handleGoogle(request, env, route, proj, off, now, waitUntil);
   if (route === "youtube" || route === "youtube/sync") return handleYouTube(request, env, route, proj, off, now, waitUntil);
+  if (route === "social" || route === "social/sync") return handleSocial(request, env, route, proj, off, now, waitUntil);
   if (!TTL[route]) return json(404, { error: "not found" });
 
   const q = new URLSearchParams(url.searchParams);
@@ -313,6 +317,62 @@ async function youtubeCallback(request, env, now) {
   }
 }
 
+// ---- Facebook Page and Threads (read key) -----------------------------------------
+
+// GET /api/social?days=N: stored Page and Threads numbers, with a background
+// sync when one is due. POST /api/social/sync: sync both now (at most every
+// 10 minutes, or right away while the first sync has not finished).
+async function handleSocial(request, env, route, proj, off, now, waitUntil) {
+  try {
+    const d = db(env);
+    await social.ensureSocial(d);
+    const links = await Promise.all(social.PROVIDERS.map(async (p) => [p, await social.getLink(d, proj.appId, p)]));
+    if (route === "social/sync") {
+      if (request.method !== "POST") return json(405, { error: "use POST" });
+      const out = {};
+      for (const [p, link] of links) {
+        let after = link;
+        if (social.client(env, p) && link && (!link.synced_at || social.due(link, now, social.MANUAL_EVERY_MS))) after = await social.syncProject(env, proj.appId, p, now);
+        out[p] = social.statusOf(env, p, after, now);
+      }
+      return json(200, { data: out });
+    }
+    const q = new URL(request.url).searchParams;
+    const days = intParam(q, "days", 30, 1, 400, "days must be 1..400");
+    for (const [p, link] of links) {
+      if (social.client(env, p) && link && link.synced_at && social.due(link, now)) {
+        waitUntil(social.syncProject(env, proj.appId, p, now).catch((e) => console.error(p + " sync failed", e && e.message)));
+      }
+    }
+    return json(200, { data: await social.report(env, proj.appId, daysRange(now, days, off), off, now), computed_at: new Date(now).toISOString() });
+  } catch (e) {
+    if (e instanceof BadRequest) return json(400, { error: e.message });
+    if (e instanceof social.SocialError) return json(e.status, { error: e.message });
+    console.error("social failed", e && e.message);
+    return json(500, { error: "query failed" });
+  }
+}
+
+// GET /api/social/{provider}/callback: Meta sends the owner back here.
+async function socialCallback(request, env, provider, now) {
+  const url = new URL(request.url);
+  const back = (q) => new Response(null, { status: 302, headers: { Location: "/admin.html?" + new URLSearchParams(q) + "#social", "Cache-Control": "no-store" } });
+  if (url.searchParams.get("error")) {
+    return back({ social_error: "ไม่ได้อนุญาตให้เข้าถึง (" + (url.searchParams.get("error_description") || url.searchParams.get("error")) + ")" });
+  }
+  try {
+    db(env);
+    const r = await social.finishConnect(env, url.origin, provider, url.searchParams.get("code") || "", url.searchParams.get("state") || "", now);
+    try {
+      await social.syncProject(env, r.appId, provider, now);
+    } catch {}
+    return back({ social: provider, account: r.name });
+  } catch (e) {
+    console.error(provider + " connect failed", e && e.message);
+    return back({ social_error: e instanceof social.SocialError ? e.message : "เชื่อมไม่สำเร็จ" });
+  }
+}
+
 function clearCache(appId) {
   for (const k of cache.keys()) if (k.startsWith(appId + "|")) cache.delete(k);
 }
@@ -403,6 +463,51 @@ async function handleAdmin(request, env, sub, now = Date.now()) {
         return json(200, { data: { app_id: appId, ...youtube.statusOf(env, null, now) } });
       }
     }
+    if (sub === "social" && request.method === "GET") {
+      const all = await social.allLinks(db(env));
+      const projects = await allProjects(env);
+      const origin = new URL(request.url).origin;
+      const rows = [];
+      for (const p of projects) {
+        const row = { app_id: p.appId, name: p.name || "" };
+        for (const pr of social.PROVIDERS) {
+          const link = all.find((l) => l.app_id === p.appId && l.provider === pr);
+          row[pr] = social.statusOf(env, pr, link, now);
+          if (pr === "facebook" && link) row[pr].pages = await social.pages(env, link);
+        }
+        rows.push(row);
+      }
+      return json(200, { data: {
+        ready: Object.fromEntries(social.PROVIDERS.map((pr) => [pr, !!social.client(env, pr)])),
+        redirect_uri: Object.fromEntries(social.PROVIDERS.map((pr) => [pr, social.redirectUri(origin, pr)])),
+        projects: rows,
+      } });
+    }
+    const ms = /^social\/(facebook|threads)\/(\d+)(\/connect|\/sync|\/page)?$/.exec(sub);
+    if (ms) {
+      const provider = ms[1];
+      const appId = Number(ms[2]);
+      if (!(await allProjects(env)).some((p) => p.appId === appId)) throw new AdminError(404, "ไม่พบโปรเจกต์");
+      await social.ensureSocial(db(env));
+      const done = (link) => json(200, { data: { app_id: appId, ...social.statusOf(env, provider, link, now) } });
+      if (ms[3] === "/connect" && request.method === "POST") {
+        return json(200, { data: { url: await social.authUrl(env, new URL(request.url).origin, provider, appId, now) } });
+      }
+      if (ms[3] === "/sync" && request.method === "POST") {
+        const link = await social.syncProject(env, appId, provider, now);
+        if (!link) throw new AdminError(404, "โปรเจกต์นี้ยังไม่ได้เชื่อม");
+        return done(link);
+      }
+      if (ms[3] === "/page" && provider === "facebook" && request.method === "POST") {
+        const body = await request.json().catch(() => ({}));
+        await social.choosePage(env, appId, body.page_id);
+        return done(await social.syncProject(env, appId, provider, now));
+      }
+      if (!ms[3] && request.method === "DELETE") {
+        await social.unlink(env, appId, provider);
+        return done(null);
+      }
+    }
     if (sub === "users" && request.method === "GET") {
       const d = db(env);
       await d.batch(ACCOUNTS_SCHEMA.map((q) => d.prepare(q)));
@@ -426,7 +531,7 @@ async function handleAdmin(request, env, sub, now = Date.now()) {
     }
     return json(404, { error: "not found" });
   } catch (e) {
-    if (e instanceof AdminError || e instanceof google.GoogleError || e instanceof youtube.YouTubeError || e.status) return json(e.status || 400, { error: e.message });
+    if (e instanceof AdminError || e instanceof google.GoogleError || e instanceof youtube.YouTubeError || e instanceof social.SocialError || e.status) return json(e.status || 400, { error: e.message });
     console.error("admin failed", e && e.message);
     return json(500, { error: "admin failed" });
   }

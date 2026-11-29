@@ -1,0 +1,431 @@
+// Facebook Page and Threads import. The owner links each account once from
+// the admin page (Meta OAuth). gstats keeps the access token in D1,
+// encrypted with a key derived from that provider's app secret, and pulls:
+//   facebook: Page followers, daily Page insights (views, viewers,
+//             engagement, follows, unfollows, video views, Page views) and the
+//             latest posts with reactions, comments and shares
+//   threads:  followers, daily views, likes/replies/reposts/quotes for the
+//             last 7, 28 and 90 days, and the latest posts with their numbers
+// Page tokens made from a long-lived user token do not expire. Threads tokens
+// last 60 days, so every sync refreshes one that is more than 7 days old.
+// Data is pulled into D1 like youtube.js: a sync runs when someone opens the
+// Social tab (at most every SYNC_EVERY_MS) or presses "sync now".
+import { DAY, localDay, localMidnight } from "./time.js";
+import { makeState, readState, seal, unseal } from "./youtube.js";
+
+export const SOCIAL_SCHEMA = [
+  `CREATE TABLE IF NOT EXISTS social_links (
+    app_id     INTEGER NOT NULL,
+    provider   TEXT    NOT NULL,              -- facebook | threads
+    account_id TEXT    NOT NULL,
+    name       TEXT    NOT NULL DEFAULT '',
+    token      TEXT    NOT NULL,              -- encrypted
+    token_at   INTEGER NOT NULL DEFAULT 0,    -- when the token was issued or refreshed
+    choices    TEXT    NOT NULL DEFAULT '',   -- facebook: encrypted JSON of every Page the person manages
+    followers  INTEGER NOT NULL DEFAULT 0,
+    extra      TEXT    NOT NULL DEFAULT '{}', -- posts and window totals
+    synced_at  INTEGER NOT NULL DEFAULT 0,
+    lock_until INTEGER NOT NULL DEFAULT 0,
+    error      TEXT    NOT NULL DEFAULT '',
+    PRIMARY KEY (app_id, provider)
+  )`,
+  `CREATE TABLE IF NOT EXISTS social_daily (
+    app_id INTEGER NOT NULL, provider TEXT NOT NULL, day TEXT NOT NULL, metric TEXT NOT NULL, value REAL NOT NULL,
+    PRIMARY KEY (app_id, provider, day, metric)
+  ) WITHOUT ROWID`,
+];
+
+export const PROVIDERS = ["facebook", "threads"];
+export const SYNC_EVERY_MS = 6 * 3600_000;
+export const MANUAL_EVERY_MS = 10 * 60_000;
+const LOCK_MS = 2 * 60_000;
+const FIRST_DAYS = 90; // Meta allows 90 days per request
+const RECENT_DAYS = 7;
+const WINDOWS = [7, 28, 90];
+const REFRESH_AFTER_MS = 7 * DAY;
+const GRAPH = "https://graph.facebook.com/v25.0";
+const THREADS = "https://graph.threads.net/v1.0";
+// Page metrics with period=day. Meta retires metrics from time to time, so
+// each one that Meta rejects is skipped instead of failing the sync.
+export const FB_METRICS = [
+  "page_media_view", "page_total_media_view_unique", "page_post_engagements",
+  "page_daily_follows_unique", "page_daily_unfollows_unique", "page_video_views", "page_views_total",
+];
+const FB_SCOPES = "pages_show_list,pages_read_engagement,read_insights";
+const THREADS_SCOPES = "threads_basic,threads_manage_insights";
+
+const ready = new WeakSet();
+export async function ensureSocial(db) {
+  if (ready.has(db)) return;
+  await db.batch(SOCIAL_SCHEMA.map((s) => db.prepare(s)));
+  ready.add(db);
+}
+
+export class SocialError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+
+export function client(env, provider) {
+  const [idKey, secretKey] = provider === "threads" ? ["THREADS_APP_ID", "THREADS_APP_SECRET"] : ["META_APP_ID", "META_APP_SECRET"];
+  const id = String(env[idKey] || "").trim();
+  const secret = String(env[secretKey] || "").trim();
+  return id && secret ? { id, secret } : null;
+}
+
+const needClient = (env, provider) => {
+  const c = client(env, provider);
+  if (!c) {
+    throw new SocialError(503, provider === "threads"
+      ? "ยังไม่ได้ตั้ง THREADS_APP_ID และ THREADS_APP_SECRET ใน Cloudflare"
+      : "ยังไม่ได้ตั้ง META_APP_ID และ META_APP_SECRET ใน Cloudflare");
+  }
+  return c;
+};
+
+export const redirectUri = (origin, provider) => `${origin}/api/social/${provider}/callback`;
+
+export async function authUrl(env, origin, provider, appId, now = Date.now()) {
+  const c = needClient(env, provider);
+  const state = await makeState(String(env.ADMIN_KEY).trim(), appId, now);
+  if (provider === "threads") {
+    return "https://threads.net/oauth/authorize?" + new URLSearchParams({
+      client_id: c.id, redirect_uri: redirectUri(origin, provider), scope: THREADS_SCOPES, response_type: "code", state,
+    });
+  }
+  return "https://www.facebook.com/v25.0/dialog/oauth?" + new URLSearchParams({
+    client_id: c.id, redirect_uri: redirectUri(origin, provider), scope: FB_SCOPES, response_type: "code", state,
+  });
+}
+
+// ---- Meta calls ------------------------------------------------------------------
+
+async function metaJSON(url, init) {
+  const res = await fetch(url, init);
+  const j = await res.json().catch(() => ({}));
+  if (!res.ok || j.error) {
+    const e = j.error || {};
+    const err = new SocialError(res.status >= 400 ? res.status : 502, explain(e));
+    err.code = e.code;
+    throw err;
+  }
+  return j;
+}
+
+function explain(e) {
+  const msg = e.message || "unknown error";
+  if (e.code === 190) return `สิทธิ์หมดอายุหรือถูกยกเลิก กด "เชื่อมใหม่" ในหน้า admin: ${msg}`;
+  if (e.code === 10 || e.code === 200 || e.code === 283) return `ไม่มีสิทธิ์อ่านข้อมูลนี้ ลองกด "เชื่อมใหม่" แล้วอนุญาตทุกข้อ: ${msg}`;
+  if (e.code === 4 || e.code === 17 || e.code === 32 || e.code === 613) return "Meta จำกัดจำนวนครั้ง รอสักครู่แล้วลองใหม่";
+  return `Meta ตอบ: ${msg}`;
+}
+
+const q = (o) => new URLSearchParams(o).toString();
+const dayStr = (ms) => new Date(ms).toISOString().slice(0, 10);
+const addDays = (day, n) => dayStr(Date.parse(day + "T00:00:00Z") + n * DAY);
+const unix = (day) => Math.floor(Date.parse(day + "T00:00:00Z") / 1000);
+// Meta stamps a daily value with the end of that day (Pacific time), which
+// falls on the next UTC date.
+const valueDay = (endTime) => addDays(String(endTime).slice(0, 10), -1);
+
+// ---- Links -----------------------------------------------------------------------
+
+export async function getLink(db, appId, provider) {
+  await ensureSocial(db);
+  return db.prepare("SELECT * FROM social_links WHERE app_id = ? AND provider = ?").bind(appId, provider).first();
+}
+
+export async function allLinks(db) {
+  await ensureSocial(db);
+  return (await db.prepare("SELECT * FROM social_links ORDER BY app_id, provider").all()).results || [];
+}
+
+export async function unlink(env, appId, provider) {
+  const db = env.DB;
+  await ensureSocial(db);
+  await db.batch([
+    db.prepare("DELETE FROM social_links WHERE app_id = ? AND provider = ?").bind(appId, provider),
+    db.prepare("DELETE FROM social_daily WHERE app_id = ? AND provider = ?").bind(appId, provider),
+  ]);
+}
+
+async function saveLink(db, appId, provider, row) {
+  const cur = await getLink(db, appId, provider);
+  const stmts = [];
+  if (cur && cur.account_id !== row.account_id) {
+    stmts.push(db.prepare("DELETE FROM social_daily WHERE app_id = ? AND provider = ?").bind(appId, provider));
+  }
+  stmts.push(db.prepare(
+    `INSERT INTO social_links (app_id, provider, account_id, name, token, token_at, choices, followers, extra, synced_at, lock_until, error)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, '{}', 0, 0, '')
+     ON CONFLICT (app_id, provider) DO UPDATE SET account_id = excluded.account_id, name = excluded.name, token = excluded.token,
+       token_at = excluded.token_at, choices = excluded.choices, followers = excluded.followers, extra = '{}', synced_at = 0, lock_until = 0, error = ''`,
+  ).bind(appId, provider, row.account_id, row.name, row.token, row.token_at, row.choices || "", row.followers || 0));
+  await db.batch(stmts);
+}
+
+// finishConnect runs on Meta's redirect back: it trades the code for a
+// long-lived token and saves the account.
+export async function finishConnect(env, origin, provider, code, state, now = Date.now()) {
+  const c = needClient(env, provider);
+  if (!env.ADMIN_KEY) throw new SocialError(503, "ยังไม่ได้ตั้ง ADMIN_KEY");
+  const appId = await readState(String(env.ADMIN_KEY).trim(), state, now);
+  if (appId == null) throw new SocialError(400, "ลิงก์เชื่อมหมดอายุ กลับไปหน้า admin แล้วกดใหม่");
+  const db = env.DB;
+  await ensureSocial(db);
+  const redirect = redirectUri(origin, provider);
+
+  if (provider === "threads") {
+    const short = await metaJSON("https://graph.threads.net/oauth/access_token", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ client_id: c.id, client_secret: c.secret, grant_type: "authorization_code", redirect_uri: redirect, code }),
+    });
+    const long = await metaJSON("https://graph.threads.net/access_token?" + q({ grant_type: "th_exchange_token", client_secret: c.secret, access_token: short.access_token }));
+    const me = await metaJSON(`${THREADS}/me?` + q({ fields: "id,username", access_token: long.access_token }));
+    await saveLink(db, appId, provider, { account_id: String(me.id), name: me.username || "", token: await seal(c.secret, long.access_token), token_at: now });
+    return { appId, name: me.username || "" };
+  }
+
+  const short = await metaJSON(`${GRAPH}/oauth/access_token?` + q({ client_id: c.id, client_secret: c.secret, redirect_uri: redirect, code }));
+  const long = await metaJSON(`${GRAPH}/oauth/access_token?` + q({ grant_type: "fb_exchange_token", client_id: c.id, client_secret: c.secret, fb_exchange_token: short.access_token }));
+  const pages = (await metaJSON(`${GRAPH}/me/accounts?` + q({ fields: "id,name,access_token,followers_count", limit: "100", access_token: long.access_token }))).data || [];
+  if (!pages.length) throw new SocialError(404, "บัญชีนี้ยังไม่ได้ดูแลเพจไหน หรือไม่ได้เลือกเพจตอนอนุญาต ลองกดเชื่อมใหม่แล้วเลือกเพจ");
+  const p = pages[0];
+  const choices = pages.map((x) => ({ id: String(x.id), name: x.name || "", token: x.access_token, followers: x.followers_count || 0 }));
+  await saveLink(db, appId, provider, {
+    account_id: String(p.id), name: p.name || "", token: await seal(c.secret, p.access_token), token_at: now,
+    choices: await seal(c.secret, JSON.stringify(choices)), followers: p.followers_count || 0,
+  });
+  return { appId, name: p.name || "" };
+}
+
+// pages lists the Pages the person can pick from (no tokens).
+export async function pages(env, link) {
+  const c = client(env, "facebook");
+  if (!c || !link?.choices) return [];
+  try {
+    return JSON.parse(await unseal(c.secret, link.choices)).map((x) => ({ id: x.id, name: x.name }));
+  } catch {
+    return [];
+  }
+}
+
+export async function choosePage(env, appId, pageId) {
+  const c = needClient(env, "facebook");
+  const link = await getLink(env.DB, appId, "facebook");
+  if (!link) throw new SocialError(404, "ยังไม่ได้เชื่อม Facebook");
+  const list = JSON.parse(await unseal(c.secret, link.choices || "")) || [];
+  const p = list.find((x) => x.id === String(pageId));
+  if (!p) throw new SocialError(404, "ไม่พบเพจนี้");
+  await saveLink(env.DB, appId, "facebook", {
+    account_id: p.id, name: p.name, token: await seal(c.secret, p.token), token_at: Date.now(), choices: link.choices, followers: p.followers,
+  });
+  return getLink(env.DB, appId, "facebook");
+}
+
+// ---- Sync ------------------------------------------------------------------------
+
+export function due(link, now = Date.now(), every = SYNC_EVERY_MS) {
+  if (!link || link.lock_until > now) return false;
+  return now - link.synced_at >= every;
+}
+
+async function replaceDaily(db, appId, provider, from, to, rows) {
+  const stmts = [db.prepare("DELETE FROM social_daily WHERE app_id = ? AND provider = ? AND day BETWEEN ? AND ?").bind(appId, provider, from, to)];
+  if (rows.length) {
+    stmts.push(db.prepare(
+      `INSERT OR REPLACE INTO social_daily (app_id, provider, day, metric, value)
+       SELECT ?, ?, json_extract(value, '$[0]'), json_extract(value, '$[1]'), json_extract(value, '$[2]') FROM json_each(?)`,
+    ).bind(appId, provider, JSON.stringify(rows)));
+  }
+  await db.batch(stmts);
+}
+
+function insightRows(data, from, to) {
+  const rows = [];
+  for (const m of data || []) {
+    for (const v of m.values || []) {
+      if (typeof v.value !== "number") continue;
+      const d = valueDay(v.end_time);
+      if (d >= from && d <= to) rows.push([d, m.name, v.value]);
+    }
+  }
+  return rows;
+}
+
+async function syncFacebook(token, link, from, to) {
+  const page = await metaJSON(`${GRAPH}/${link.account_id}?` + q({ fields: "name,followers_count,fan_count", access_token: token }));
+  const range = { period: "day", since: String(unix(from)), until: String(unix(addDays(to, 1))), access_token: token };
+  let data = [];
+  let skipped = [];
+  try {
+    data = (await metaJSON(`${GRAPH}/${link.account_id}/insights?` + q({ ...range, metric: FB_METRICS.join(",") }))).data;
+  } catch (e) {
+    if (e.code !== 100) throw e;
+    // One retired metric fails the whole call: ask one by one.
+    for (const m of FB_METRICS) {
+      try {
+        data.push(...((await metaJSON(`${GRAPH}/${link.account_id}/insights?` + q({ ...range, metric: m }))).data || []));
+      } catch (e2) {
+        if (e2.code !== 100) throw e2;
+        skipped.push(m);
+      }
+    }
+  }
+  const posts = (await metaJSON(`${GRAPH}/${link.account_id}/posts?` + q({
+    fields: "id,message,created_time,permalink_url,shares,reactions.summary(total_count).limit(0),comments.summary(total_count).limit(0)",
+    limit: "10", access_token: token,
+  }))).data || [];
+  return {
+    name: page.name || link.name,
+    followers: Number(page.followers_count ?? page.fan_count) || 0,
+    rows: insightRows(data, from, to),
+    extra: {
+      skipped,
+      posts: posts.map((p) => ({
+        id: p.id, text: String(p.message || "").slice(0, 200), at: p.created_time, url: p.permalink_url,
+        reactions: p.reactions?.summary?.total_count || 0, comments: p.comments?.summary?.total_count || 0, shares: p.shares?.count || 0,
+      })),
+    },
+  };
+}
+
+const THREADS_TOTALS = ["likes", "replies", "reposts", "quotes"];
+
+async function syncThreads(token, link, from, to, today) {
+  const ins = (params) => metaJSON(`${THREADS}/me/threads_insights?` + q({ ...params, access_token: token }));
+  const followers = (await ins({ metric: "followers_count" })).data?.[0]?.total_value?.value || 0;
+  const minSince = 1712991600; // Threads keeps insights from 2024-04-13
+  const since = (d) => String(Math.max(unix(d), minSince));
+  const views = await ins({ metric: "views", since: since(from), until: String(unix(addDays(to, 1))) });
+  const totals = {};
+  for (const n of WINDOWS) {
+    const j = await ins({ metric: THREADS_TOTALS.join(","), since: since(addDays(today, -n + 1)), until: String(unix(addDays(today, 1))) });
+    totals[n] = Object.fromEntries((j.data || []).map((m) => [m.name, m.total_value?.value || 0]));
+  }
+  const list = (await metaJSON(`${THREADS}/me/threads?` + q({ fields: "id,text,timestamp,permalink,media_type", limit: "10", access_token: token }))).data || [];
+  const posts = [];
+  for (const p of list) {
+    let m = {};
+    try {
+      const j = await metaJSON(`${THREADS}/${p.id}/insights?` + q({ metric: "views,likes,replies,reposts,quotes", access_token: token }));
+      m = Object.fromEntries((j.data || []).map((x) => [x.name, x.values?.[0]?.value ?? x.total_value?.value ?? 0]));
+    } catch {}
+    posts.push({ id: p.id, text: String(p.text || "").slice(0, 200), at: p.timestamp, url: p.permalink, ...m });
+  }
+  return { followers, rows: insightRows(views.data, from, to), extra: { totals, posts } };
+}
+
+async function refreshThreads(c, link, token, now) {
+  if (now - link.token_at < REFRESH_AFTER_MS) return null;
+  const j = await metaJSON("https://graph.threads.net/refresh_access_token?" + q({ grant_type: "th_refresh_token", access_token: token }));
+  return j.access_token ? { token: j.access_token, sealed: await seal(c.secret, j.access_token) } : null;
+}
+
+export async function syncProject(env, appId, provider, now = Date.now()) {
+  const db = env.DB;
+  await ensureSocial(db);
+  const c = needClient(env, provider);
+  const res = await db.prepare("UPDATE social_links SET lock_until = ? WHERE app_id = ? AND provider = ? AND lock_until < ?").bind(now + LOCK_MS, appId, provider, now).run();
+  const link = await getLink(db, appId, provider);
+  if (!link) return null;
+  if (res?.meta?.changes === 0) return link;
+
+  const today = dayStr(now);
+  const from = link.synced_at ? addDays(today, -RECENT_DAYS + 1) : addDays(today, -FIRST_DAYS + 1);
+  let err = "";
+  const set = { name: link.name, followers: link.followers, extra: link.extra, token: link.token, token_at: link.token_at };
+  try {
+    let token;
+    try {
+      token = await unseal(c.secret, link.token);
+    } catch {
+      throw new SocialError(401, "อ่าน token ไม่ได้ (เปลี่ยน app secret?) กด \"เชื่อมใหม่\" ในหน้า admin");
+    }
+    let got;
+    if (provider === "threads") {
+      const r = await refreshThreads(c, link, token, now);
+      if (r) Object.assign(set, { token: r.sealed, token_at: now }), (token = r.token);
+      got = await syncThreads(token, link, from, today, today);
+      set.name = link.name;
+    } else {
+      got = await syncFacebook(token, link, from, today);
+      set.name = got.name;
+    }
+    set.followers = got.followers;
+    set.extra = JSON.stringify(got.extra);
+    await replaceDaily(db, appId, provider, from, today, got.rows);
+  } catch (e) {
+    err = e.message || "sync failed";
+  }
+  await db.prepare("UPDATE social_links SET synced_at = ?, lock_until = 0, error = ?, name = ?, followers = ?, extra = ?, token = ?, token_at = ? WHERE app_id = ? AND provider = ?")
+    .bind(!err || link.synced_at ? now : 0, err.slice(0, 500), set.name, set.followers, set.extra, set.token, set.token_at, appId, provider).run();
+  return getLink(db, appId, provider);
+}
+
+// ---- Report ----------------------------------------------------------------------
+
+export function statusOf(env, provider, link, now = Date.now()) {
+  return {
+    provider,
+    ready: !!client(env, provider),
+    linked: !!link,
+    account_id: link?.account_id || "",
+    name: link?.name || "",
+    followers: link?.followers || 0,
+    synced_at: link?.synced_at ? new Date(link.synced_at).toISOString() : null,
+    syncing: !!(link && link.lock_until > now),
+    error: link?.error || "",
+  };
+}
+
+async function providerReport(env, appId, provider, r, off, now) {
+  const db = env.DB;
+  const link = await getLink(db, appId, provider);
+  const out = statusOf(env, provider, link, now);
+  if (!link) return out;
+  let from = localDay(r.from, off);
+  let to = localDay(r.to - 1, off);
+  const n = Math.round((localMidnight(r.to - 1, off) - localMidnight(r.from, off)) / DAY) + 1;
+  // Meta's daily numbers arrive a day late: use the last n days it has.
+  const last = (await db.prepare("SELECT MAX(day) AS day FROM social_daily WHERE app_id = ? AND provider = ?").bind(appId, provider).first())?.day || null;
+  if (last && last < to) {
+    to = last;
+    from = addDays(last, -n + 1);
+  }
+  const pFrom = addDays(from, -n), pTo = addDays(from, -1);
+  const sumSQL = "SELECT metric, SUM(value) AS value FROM social_daily WHERE app_id = ? AND provider = ? AND day BETWEEN ? AND ? GROUP BY metric";
+  const [cur, prev, daily] = await Promise.all([
+    db.prepare(sumSQL).bind(appId, provider, from, to).all(),
+    db.prepare(sumSQL).bind(appId, provider, pFrom, pTo).all(),
+    db.prepare("SELECT day, metric, value FROM social_daily WHERE app_id = ? AND provider = ? AND day BETWEEN ? AND ? ORDER BY day").bind(appId, provider, from, to).all(),
+  ]);
+  const toMap = (rows) => Object.fromEntries((rows.results || []).map((x) => [x.metric, x.value]));
+  const main = provider === "threads" ? "views" : "page_media_view";
+  const byDay = new Map();
+  for (const x of daily.results || []) if (x.metric === main) byDay.set(x.day, x.value);
+  const trend = [];
+  for (let d = from; d <= to; d = addDays(d, 1)) trend.push({ t: d, value: byDay.get(d) || 0 });
+  let extra = {};
+  try {
+    extra = JSON.parse(link.extra || "{}");
+  } catch {}
+  Object.assign(out, { from, to, last_day: last, totals: toMap(cur), previous: toMap(prev), main, trend, posts: extra.posts || [] });
+  if (provider === "threads") {
+    const w = WINDOWS.reduce((a, x) => (Math.abs(x - n) < Math.abs(a - n) ? x : a));
+    out.window_days = w;
+    out.window_totals = extra.totals?.[w] || {};
+  } else {
+    out.skipped = extra.skipped || [];
+  }
+  return out;
+}
+
+export async function report(env, appId, r, off, now = Date.now()) {
+  await ensureSocial(env.DB);
+  const [facebook, threads] = await Promise.all(PROVIDERS.map((p) => providerReport(env, appId, p, r, off, now)));
+  return { facebook, threads };
+}
