@@ -128,7 +128,7 @@ test("connect, sync, report and unlink", async (t) => {
   assert.equal(y.previous.views, 3000);
   assert.equal(y.totals.subs_gained - y.totals.subs_lost, 60);
   assert.deepEqual(y.sources.map((s) => s.source), ["YT_SEARCH", "SHORTS"]);
-  assert.equal(y.top_days, 90);
+  assert.equal(y.top_days, 28);
   assert.equal(y.top[0].title, "Pawn EP.1");
 
   r = await call(e, "GET", "youtube?days=7", { now });

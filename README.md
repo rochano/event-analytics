@@ -113,6 +113,7 @@ go run ./cmd/queryapi              # uses localhost:9000, serves ./web
 - **Insights** (top of the overview): rule-based findings such as traffic drops or spikes, search or AI traffic rising or falling, pages people leave at once, slow pages on mobile, and game events that fell sharply. Thresholds ignore small numbers.
 - **Google Search Console and GA4** (Cloudflare edition): queries, impressions, clicks, CTR and position per query and page, "almost page one" opportunities, and GA4 sessions by channel next to gstats. One read-only service account, data stored in D1. Setup (Thai): [docs/google-search-console.md](docs/google-search-console.md).
 - **YouTube** (Cloudflare edition): channel subscribers, daily views and watch time, subscribers gained/lost, likes/comments/shares, views by traffic source, and top videos. The channel owner signs in once with Google (read-only OAuth, token encrypted in D1). Setup (Thai): [docs/youtube.md](docs/youtube.md).
+- **Facebook Page and Threads** (Cloudflare edition): followers, daily Page views/viewers/engagement/follows and Threads views, likes/replies/reposts/quotes, and the latest posts with their numbers. The owner signs in once with Meta (read-only, token encrypted in D1). Setup (Thai): [docs/social.md](docs/social.md).
 - API: `/api/seo`, `/api/vitals`, `/api/insights`, `/api/google` (all take `days`).
 
 ## Roadmap (from the design doc)

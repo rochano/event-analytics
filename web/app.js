@@ -338,7 +338,7 @@
     YT_CHANNEL: "หน้าช่อง", YT_OTHER_PAGE: "หน้าอื่นใน YouTube", EXT_URL: "ลิงก์จากเว็บ/แอปอื่น", NO_LINK_OTHER: "เข้าตรง / ไม่ทราบ",
     NO_LINK_EMBEDDED: "วิดีโอที่ฝังในเว็บ", PLAYLIST: "เพลย์ลิสต์", NOTIFICATION: "การแจ้งเตือน", END_SCREEN: "หน้าจอท้ายวิดีโอ",
     ANNOTATION: "การ์ดในวิดีโอ", CAMPAIGN_CARD: "การ์ดแคมเปญ", ADVERTISING: "โฆษณา", PROMOTED: "โปรโมต", HASHTAGS: "แฮชแท็ก",
-    SOUND_PAGE: "หน้าเสียง", LIVE_REDIRECT: "ไลฟ์", VIDEO_REMIXES: "รีมิกซ์", PRODUCT_PAGE: "หน้าสินค้า", IMMERSIVE_LIVE: "ไลฟ์"
+    SOUND_PAGE: "หน้าเสียง", LIVE_REDIRECT: "ไลฟ์", VIDEO_REMIXES: "รีมิกซ์", SHORTS_CONTENT_LINKS: "ลิงก์ใน Shorts", RELATED_VIDEO_SHORTS: "Shorts แนะนำ", PRODUCT_PAGE: "หน้าสินค้า", IMMERSIVE_LIVE: "ไลฟ์"
   };
 
   function loadYouTube(round) {
@@ -395,6 +395,79 @@
         return '<tr><td><a href="https://youtu.be/' + encodeURIComponent(v.id) + '" target="_blank" rel="noopener">' + esc(v.title || v.id) + '</a></td><td class="num">' +
           fmt(v.views) + '</td><td class="num">' + (v.minutes / 60).toFixed(1) + '</td><td class="num">' + fmt(v.likes) + "</td></tr>";
       }).join("") || '<tr><td colspan="4" class="muted">ยังไม่มีข้อมูล</td></tr>') + "</tbody>";
+  }
+
+  // ---- Facebook Page and Threads ---------------------------------------------------
+
+  function loadSocial(round) {
+    round = round || 0;
+    var d = state.days;
+    api("social?days=" + d).then(function (s) {
+      if (state.tab !== "social" || state.days !== d) return;
+      renderSocial("facebook", s.facebook);
+      renderSocial("threads", s.threads);
+      var first = ["facebook", "threads"].some(function (p) { return s[p].linked && !s[p].synced_at && !s[p].error; });
+      if (first && round < 3) apiPost("social/sync").then(function () { loadSocial(round + 1); }).catch(noop);
+    }).catch(function (e) {
+      $("#so-facebook").innerHTML = '<div class="card"><p class="muted">' + esc(/not found/i.test(e.message) ? "รุ่นนี้ยังไม่รองรับ Facebook / Threads" : e.message) + "</p></div>";
+      $("#so-threads").innerHTML = "";
+    });
+  }
+
+  function kpiRow(items) {
+    return '<div class="kpis">' + items.map(function (k) {
+      return '<div class="kpi"><span class="label">' + k[0] + '</span><span class="value">' + k[1] + "</span>" + (k[2] || "") + "</div>";
+    }).join("") + "</div>";
+  }
+
+  function renderSocial(pr, s) {
+    var label = pr === "threads" ? "Threads" : "Facebook Page";
+    var el = $("#so-" + pr);
+    var head = '<div class="card"><div class="card-head"><h2>' + label + (s.linked ? " · " + esc(s.name || s.account_id) : "") + '</h2><span class="muted">' +
+      (!s.linked ? "ยังไม่ได้เชื่อม" : s.syncing ? "กำลังดึงข้อมูล..." : s.synced_at ? "อัปเดต " + when(s.synced_at) : "กำลังดึงข้อมูล...") + "</span></div>";
+    if (!s.linked) {
+      el.innerHTML = head + "<p>เชื่อม " + label + " เพื่อดูยอดคนเห็น การมีส่วนร่วม และผู้ติดตาม ในที่เดียวกับข้อมูลเกม</p>" +
+        (s.ready ? '<p>ผู้ดูแลกด <strong>เชื่อม</strong> ในหน้า <a href="admin.html#social">จัดการโปรเจกต์</a></p>' : '<p class="muted">ผู้ดูแลระบบยังไม่ได้ตั้งแอป Meta</p>') + "</div>";
+      return;
+    }
+    var html = head + '<div class="kpis inner-kpis"><div class="kpi"><span class="label">ผู้ติดตามทั้งหมด</span><span class="value">' + fmt(s.followers) + "</span></div></div>" +
+      (s.error ? '<p class="msg err">' + esc(s.error) + "</p>" : "") + "</div>";
+    if (s.totals) {
+      var t = s.totals, p = s.previous;
+      var v = function (k) { return t[k] || 0; };
+      var kp;
+      if (pr === "threads") {
+        var w = s.window_totals || {};
+        kp = [
+          ["ยอดวิว", fmt(v("views")), delta(v("views"), p.views || 0, true)],
+          ["ไลก์ (" + s.window_days + " วัน)", fmt(w.likes || 0)],
+          ["ตอบกลับ (" + s.window_days + " วัน)", fmt(w.replies || 0)],
+          ["รีโพสต์ · อ้างอิง", fmt(w.reposts || 0) + " · " + fmt(w.quotes || 0)]
+        ];
+      } else {
+        var net = v("page_daily_follows_unique") - v("page_daily_unfollows_unique");
+        kp = [
+          ["ยอดการเห็น", fmt(v("page_media_view")), delta(v("page_media_view"), p.page_media_view || 0, true)],
+          ["คนที่เห็น (รวมรายวัน)", fmt(v("page_total_media_view_unique")), delta(v("page_total_media_view_unique"), p.page_total_media_view_unique || 0, true)],
+          ["การมีส่วนร่วม", fmt(v("page_post_engagements")), delta(v("page_post_engagements"), p.page_post_engagements || 0, true)],
+          ["ผู้ติดตามสุทธิ", (net > 0 ? "+" : "") + fmt(net), '<span class="delta muted">+' + fmt(v("page_daily_follows_unique")) + " / −" + fmt(v("page_daily_unfollows_unique")) + "</span>"]
+        ];
+      }
+      html += kpiRow(kp) + '<div class="card"><div class="card-head"><h2>' + (pr === "threads" ? "ยอดวิวรายวัน" : "ยอดการเห็นรายวัน") + '</h2><span class="muted">' +
+        esc(s.from + " ถึง " + s.to) + '</span></div><div class="chart">' +
+        lineChart(s.trend.map(function (x) { return x.value; }), s.trend.map(function (x) { return x.t; })) + "</div>" +
+        (pr === "facebook" && !s.last_day ? '<p class="muted">Facebook ยังไม่ส่งข้อมูลรายวัน (เพจต้องมีผู้ติดตามอย่างน้อย 100 คน) ตัวเลขโพสต์ด้านล่างยังใช้ได้</p>' : "") + "</div>";
+    }
+    var posts = s.posts || [];
+    var cols = pr === "threads" ? [["views", "วิว"], ["likes", "ไลก์"], ["replies", "ตอบ"], ["reposts", "รีโพสต์"]] : [["reactions", "รีแอ็กชัน"], ["comments", "คอมเมนต์"], ["shares", "แชร์"]];
+    html += '<div class="card"><h2>โพสต์ล่าสุด</h2><div class="scroll"><table class="table compact"><thead><tr><th>โพสต์</th><th>วันที่</th>' +
+      cols.map(function (c) { return '<th class="num">' + c[1] + "</th>"; }).join("") + "</tr></thead><tbody>" +
+      (posts.map(function (x) {
+        var text = esc((x.text || "(ไม่มีข้อความ)").slice(0, 80));
+        return "<tr><td>" + (/^https:\/\//.test(x.url || "") ? '<a href="' + esc(x.url) + '" target="_blank" rel="noopener">' + text + "</a>" : text) + "</td><td>" + esc(String(x.at || "").slice(0, 10)) + "</td>" +
+          cols.map(function (c) { return '<td class="num">' + fmt(x[c[0]] || 0) + "</td>"; }).join("") + "</tr>";
+      }).join("") || '<tr><td colspan="' + (cols.length + 2) + '" class="muted">ยังไม่มีโพสต์</td></tr>') + "</tbody></table></div></div>";
+    el.innerHTML = html;
   }
 
   function loadSEO() {
@@ -624,6 +697,7 @@
     if (state.tab === "overview") { loadOverview(); loadInsights(); }
     if (state.tab === "seo") loadSEO();
     if (state.tab === "youtube") loadYouTube();
+    if (state.tab === "social") loadSocial();
     if (state.tab === "funnel") loadFunnel();
     if (state.tab === "retention") loadRetention();
     if (state.tab === "live") { loadLive(); state.liveTimer = setInterval(loadLive, 5000); }

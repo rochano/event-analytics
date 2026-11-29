@@ -62,6 +62,12 @@
       <p class="msg" id="yt-msg"></p>
       <div id="yt-list" style="margin-top:12px"></div>
     </div>
+    <div class="card" id="social">
+      <div class="card-head"><h2>เชื่อม Facebook Page และ Threads</h2><span class="muted" id="so-setup"></span></div>
+      <p class="muted">กด "เชื่อม" แล้วล็อกอิน Facebook หรือ Threads ของเจ้าของบัญชี ข้อมูลดึงเข้ามาวันละหลายรอบ แล้วแสดงในแท็บ Social ของ dashboard <a href="https://github.com/rochano/event-analytics/blob/main/docs/social.md" target="_blank" rel="noopener">วิธีตั้งค่า</a></p>
+      <p class="msg" id="so-msg"></p>
+      <div id="so-list" style="margin-top:12px"></div>
+    </div>
     <div class="card">
       <div class="card-head"><h2>ลูกค้าที่สมัครใช้งาน</h2><span class="muted" id="users-month"></span></div>
       <div class="scroll" style="margin-top:12px"><table class="table compact">
@@ -233,8 +239,75 @@
     if (q.get("youtube_error")) { m.className = "msg err"; m.textContent = q.get("youtube_error"); }
     if (q.get("youtube") || q.get("youtube_error")) history.replaceState(null, "", location.pathname + "#youtube");
   })();
+  var SO_NAMES = { facebook: "Facebook Page", threads: "Threads" };
+  function soStatus(p) {
+    if (!p.linked) return '<span class="muted">ยังไม่ได้เชื่อม</span>';
+    if (p.error) return '<span class="msg err">' + esc(p.error) + "</span>";
+    return '<span class="msg ok">ใช้งานได้ · ' + Number(p.followers).toLocaleString("th-TH") + " ผู้ติดตาม" +
+      (p.synced_at ? " · อัปเดต " + esc(new Date(p.synced_at).toLocaleString("th-TH")) : "") + "</span>";
+  }
+  function loadSocial() {
+    return api("GET", "social").then(function (d) {
+      var miss = [];
+      if (!d.ready.facebook) miss.push("META_APP_ID / META_APP_SECRET");
+      if (!d.ready.threads) miss.push("THREADS_APP_ID / THREADS_APP_SECRET");
+      $("#so-setup").innerHTML = miss.length ? '<span class="msg err">ยังไม่ได้ตั้ง ' + miss.join(", ") + "</span>" : "";
+      $("#so-list").innerHTML = d.projects.map(function (p) {
+        return '<div class="proj">' +
+          '<div class="proj-head"><strong>' + esc(p.name || ("โปรเจกต์ " + p.app_id)) + '</strong><span class="badge">#' + p.app_id + "</span></div>" +
+          ["facebook", "threads"].map(function (pr) {
+            var s = p[pr];
+            var pick = pr === "facebook" && s.pages && s.pages.length > 1 ?
+              '<select data-spage>' + s.pages.map(function (x) {
+                return '<option value="' + esc(x.id) + '"' + (x.id === s.account_id ? " selected" : "") + ">" + esc(x.name) + "</option>";
+              }).join("") + "</select>" : "";
+            return '<div data-sid="' + p.app_id + '" data-spr="' + pr + '" style="margin-top:8px">' +
+              '<div class="row wrap-row" style="align-items:center"><span>' + SO_NAMES[pr] + ":</span>" +
+                (s.linked ? (pick || "<strong>" + esc(s.name || s.account_id) + "</strong>") : "") +
+                '<button class="' + (s.linked ? "ghost" : "primary") + '" type="button" data-sconnect' + (d.ready[pr] ? "" : " disabled") + ">" + (s.linked ? "เชื่อมใหม่" : "เชื่อม") + "</button>" +
+                (s.linked ? '<button class="ghost" type="button" data-ssync>ดึงตอนนี้</button><button class="ghost" type="button" data-sunlink>ยกเลิกการเชื่อม</button>' : "") +
+              '</div><p class="msg" data-smsg>' + soStatus(s) + "</p></div>";
+          }).join("") + "</div>";
+      }).join("") || '<p class="muted">ยังไม่มีโปรเจกต์</p>';
+    });
+  }
+  function soBox(el) {
+    var box = el.closest("[data-sid]");
+    var msg = box.querySelector("[data-smsg]");
+    return { path: "social/" + box.getAttribute("data-spr") + "/" + box.getAttribute("data-sid"), pr: box.getAttribute("data-spr"), msg: msg,
+      fail: function (err) { msg.innerHTML = '<span class="msg err">' + esc(err.message) + "</span>"; } };
+  }
+  $("#so-list").addEventListener("click", function (e) {
+    var b = e.target.closest("button");
+    if (!b) return;
+    var x = soBox(b);
+    if (b.hasAttribute("data-sconnect")) {
+      x.msg.innerHTML = '<span class="muted">กำลังไปหน้า ' + SO_NAMES[x.pr] + "...</span>";
+      api("POST", x.path + "/connect").then(function (d) { location.href = d.url; }).catch(x.fail);
+    } else if (b.hasAttribute("data-ssync")) {
+      x.msg.innerHTML = '<span class="muted">กำลังดึง...</span>';
+      api("POST", x.path + "/sync").then(loadSocial).catch(x.fail);
+    } else if (b.hasAttribute("data-sunlink")) {
+      if (!window.confirm("ยกเลิกการเชื่อม " + SO_NAMES[x.pr] + " และลบข้อมูลที่ดึงมาแล้ว?")) return;
+      api("DELETE", x.path).then(loadSocial).catch(x.fail);
+    }
+  });
+  $("#so-list").addEventListener("change", function (e) {
+    if (!e.target.hasAttribute("data-spage")) return;
+    var x = soBox(e.target);
+    x.msg.innerHTML = '<span class="muted">กำลังเปลี่ยนเพจและดึงข้อมูล...</span>';
+    api("POST", x.path + "/page", { page_id: e.target.value }).then(loadSocial).catch(x.fail);
+  });
+  (function () {
+    var q = new URLSearchParams(location.search);
+    var m = $("#so-msg");
+    if (q.get("social")) { m.className = "msg ok"; m.textContent = "เชื่อม " + (SO_NAMES[q.get("social")] || "") + " " + (q.get("account") || "") + " สำเร็จ"; }
+    if (q.get("social_error")) { m.className = "msg err"; m.textContent = q.get("social_error"); }
+    if (q.get("social") || q.get("social_error")) history.replaceState(null, "", location.pathname + "#social");
+  })();
   function load() {
     loadUsers().catch(function () {});
+    loadSocial().catch(function (e) { $("#so-list").innerHTML = '<p class="msg err">' + esc(e.message) + "</p>"; });
     loadYouTube().catch(function (e) { $("#yt-list").innerHTML = '<p class="msg err">' + esc(e.message) + "</p>"; });
     loadGoogle().catch(function (e) { $("#g-list").innerHTML = '<p class="msg err">' + esc(e.message) + "</p>"; });
     return api("GET", "projects").then(function (list) {
