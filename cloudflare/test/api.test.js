@@ -193,13 +193,16 @@ test("real visitors leave out bots and the site's own traffic; aud=all keeps the
     pv("pw", { $webdriver: true }, UA_DESK),
     pv("headless", {}, "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 HeadlessChrome/120.0 Safari/537.36"),
     { event: "game_start", distinct_id: "owner", session_id: "s_owner", timestamp: t(2), properties: { player_type: "owner" } },
+    pv("slow", {}),
+    { event: "$web_vitals", distinct_id: "slow", session_id: "s_slow", timestamp: t(3), properties: { fcp: 23000, lcp: 23000, $user_agent: UA_MOBILE } },
+    { event: "$web_vitals", distinct_id: "human", session_id: "s_human", timestamp: t(3), properties: { fcp: 900, lcp: 1200, inp: 300, $user_agent: UA_MOBILE } },
   ] });
   assert.equal(res.status, 204);
   assert.equal((await get(e, "overview?days=3")).data.current.visitors, 2);
-  assert.equal((await get(e, "overview?days=3&aud=all")).data.current.visitors, 8);
+  assert.equal((await get(e, "overview?days=3&aud=all")).data.current.visitors, 9);
   const types = (await get(e, "breakdown?dim=player_type&aud=all&days=3")).data;
-  assert.deepEqual(Object.fromEntries(types.map((x) => [x.value, x.users])), { "": 4, human: 1, owner: 1, our_bot: 1, outside_bot: 1 });
+  assert.deepEqual(Object.fromEntries(types.map((x) => [x.value, x.users])), { "": 6, human: 1, owner: 1, our_bot: 1, outside_bot: 1 });
   const dev = (await get(e, "breakdown?dim=device_type&aud=all&days=3")).data;
   assert.equal(dev.find((x) => x.value === "Bot").users, 3);
-  assert.deepEqual((await get(e, "events?days=3")).data.map((x) => x.value), ["$pageview"]);
+  assert.deepEqual((await get(e, "events?days=3")).data.map((x) => x.value).sort(), ["$pageview", "$web_vitals"]);
 });

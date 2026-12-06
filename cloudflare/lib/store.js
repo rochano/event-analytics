@@ -22,9 +22,15 @@ export const DIMENSIONS = {
 // owner's devices, the site's own automation and bots it spotted itself.
 // "all" counts everything. Fixed SQL, never user input.
 export const INTERNAL_TYPES = ["owner", "our_bot", "outside_bot"];
+// A visitor is also left out entirely when any of their events was a bot, or when their page took 15 s or more to
+// first paint and they never touched it (no INP). Real phones paint in a few seconds; link-preview bots that run the
+// page in a slow headless browser show up exactly like that (seen on the chess game: about 23 s, every time).
+export const SLOW_FCP_MS = 15000;
 export function audSQL(aud) {
   if (aud !== "real") return "";
-  return ` AND device_type != 'Bot' AND COALESCE(json_extract(props, '$.player_type'), '') NOT IN (${INTERNAL_TYPES.map((t) => `'${t}'`).join(", ")})`;
+  return ` AND device_type != 'Bot' AND COALESCE(json_extract(props, '$.player_type'), '') NOT IN (${INTERNAL_TYPES.map((t) => `'${t}'`).join(", ")})` +
+    ` AND distinct_id NOT IN (SELECT distinct_id FROM events WHERE device_type = 'Bot' OR (event = '$web_vitals'` +
+    ` AND json_extract(props, '$.fcp') >= ${SLOW_FCP_MS} AND json_extract(props, '$.inp') IS NULL))`;
 }
 
 async function all(db, sql, ...args) {
