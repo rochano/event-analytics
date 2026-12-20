@@ -126,8 +126,11 @@ test("PROJECTS survives sloppy pasting", async () => {
   const { onRequest } = await import("../functions/healthz.js");
   const body = await (await onRequest({ env: { PROJECTS: "1|pk|rk|*" } })).text();
   assert.match(body, /MISSING/);
-  assert.match(body, /#1/);
+  assert.match(body, /projects: 1/);
   assert.doesNotMatch(body, /pk|rk/);
+  // Public page: no project names.
+  const named = await (await onRequest({ env: { PROJECTS: "1|pk|rk|*|||395|Secret Name" } })).text();
+  assert.doesNotMatch(named, /Secret Name/);
 });
 
 test("bot user agents", async () => {
@@ -138,4 +141,21 @@ test("bot user agents", async () => {
   for (const ua of ["Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) Mobile Safari/604.1 Line/14.0",
     "Mozilla/5.0 (Linux; Android 13; CUBOT X70) Chrome/120 Mobile Safari/537.36",
     "Mozilla/5.0 (iPhone) Mobile [FBAN/FBIOS;FBAV/440.0]"]) assert.ok(!bot(ua), ua);
+});
+
+test("ingest flood cap per IP", async () => {
+  const { ingestFlood, MAX_EVENTS_PER_IP_MINUTE } = await import("../lib/api.js");
+  const t = 1_000_000;
+  assert.equal(ingestFlood("9.9.9.9", MAX_EVENTS_PER_IP_MINUTE, t), false);
+  assert.equal(ingestFlood("9.9.9.9", 1, t + 1000), true);
+  assert.equal(ingestFlood("8.8.8.8", 5, t + 1000), false);
+  assert.equal(ingestFlood("9.9.9.9", 1, t + 61_000), false); // next minute
+});
+
+test("admin key: locked after 10 wrong tries", async () => {
+  const { handleApi } = await import("../lib/api.js");
+  const env = { ADMIN_KEY: "right-key-123", PROJECTS: "1|pk|rk|*" };
+  const call = (k) => handleApi(new Request("https://x.dev/api/admin/projects", { headers: { "X-Admin-Key": k, "CF-Connecting-IP": "7.7.7.7" } }), env, 5_000_000);
+  for (let i = 0; i < 10; i++) assert.equal((await call("wrong")).status, 401);
+  assert.equal((await call("right-key-123")).status, 429);
 });
