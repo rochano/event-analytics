@@ -68,6 +68,22 @@
       <div class="card-head"><h2>ใครเข้ามา</h2><span class="muted">นับทุกคนรวมบอท ตามป้ายที่เว็บส่งมา</span></div>
       <div id="who" class="bars"></div>
     </div>
+    <div class="card">
+      <div class="card-head"><h2>มาจากไหน และอยู่นานแค่ไหน</h2>
+        <div class="seg" role="group" aria-label="แบ่งตาม" id="src-by">
+          <button type="button" data-by="source" class="on">ช่องทาง</button>
+          <button type="button" data-by="country">ประเทศ</button>
+          <button type="button" data-by="device">อุปกรณ์</button>
+        </div>
+      </div>
+      <div class="scroll"><table class="table" id="src-table"></table></div>
+      <p class="muted small" id="src-note"></p>
+    </div>
+    <div class="card">
+      <div class="card-head"><h2>เข้ามาช่วงไหน</h2><span class="muted" id="hours-label">คนที่แตะหน้าเว็บ ตามชั่วโมง (เวลาไทย) และวันในสัปดาห์</span></div>
+      <div id="hours" class="hours"></div>
+      <div id="weekdays" class="hours week"></div>
+    </div>
     <div class="grid2">
       <div class="card"><h2>อุปกรณ์</h2><div id="devices"></div></div>
       <div class="card"><h2>ประเทศ</h2><div id="countries" class="bars"></div></div>

@@ -49,6 +49,7 @@
 
   function loadOverview() {
     var d = state.days;
+    loadSources();
     api("overview?days=" + d).then(function (o) {
       var c = o.current, p = o.previous;
       $("#active").textContent = fmt(o.active_now);
@@ -95,6 +96,70 @@
         return '<span><i style="background:' + colors[i % 5] + '"></i>' + esc(names[r.value] || r.value) + " " + Math.round(r.users / total * 100) + "%</span>";
       }).join("") + "</div>";
     }).catch(noop);
+  }
+
+  // ---- Where visitors come from and how long they stay ----------------------
+
+  var SRC = {
+    "direct": "เข้าตรง / ไม่ทราบ", "google/organic": "ค้นหา Google", "bing/organic": "ค้นหา Bing",
+    "youtube/shorts": "YouTube Shorts (ลิงก์ในคลิป)", "youtube/channel": "YouTube หน้าช่อง", "youtube/video": "YouTube วิดีโอ", "youtube/referral": "YouTube",
+    "facebook/reels": "Facebook Reels", "facebook/page": "Facebook เพจ", "facebook/referral": "Facebook",
+    "instagram/bio": "Instagram ลิงก์ใน bio", "instagram/referral": "Instagram", "tiktok/referral": "TikTok", "line/referral": "LINE",
+    "threads/referral": "Threads", "x/referral": "X (Twitter)", "ai/referral": "AI (ChatGPT, Gemini ฯลฯ)", "invite": "ลิงก์ชวนเพื่อน"
+  };
+  var DEV = { Mobile: "มือถือ", Desktop: "คอมพิวเตอร์", Tablet: "แท็บเล็ต", Bot: "บอท", Other: "อื่นๆ", "?": "ไม่ทราบ" };
+  function srcName(v, by) {
+    if (by === "device") return DEV[v] || v;
+    if (by === "country") return v === "?" ? "ไม่ทราบ" : v;
+    if (SRC[v]) return SRC[v];
+    var p = v.split("/");
+    if (p[1] === "share") return "คนแชร์ต่อ (" + p[0] + ")";
+    return v;
+  }
+  function mins(s) {
+    s = Math.round(s || 0);
+    if (s < 60) return s + " วิ";
+    return Math.floor(s / 60) + " น. " + (s % 60 ? (s % 60) + " วิ" : "");
+  }
+  function shareOf(a, b) { return b ? Math.round(a / b * 100) + "%" : "–"; }
+
+  function loadSources() {
+    var by = state.srcBy || "source";
+    $$("#src-by button").forEach(function (b) { b.classList.toggle("on", b.dataset.by === by); });
+    api("sources?by=" + by + "&days=" + state.days).then(function (rows) {
+      if (!rows.length) { $("#src-table").innerHTML = '<tr><td class="muted">ยังไม่มีข้อมูล</td></tr>'; return; }
+      var head = '<tr><th>' + (by === "source" ? "ช่องทาง (ครั้งแรกที่เข้ามา)" : by === "country" ? "ประเทศ" : "อุปกรณ์") +
+        '</th><th class="num">เปิดเว็บ</th><th class="num">แตะจริง</th><th class="num">เริ่มเกม</th><th class="num">เล่นจบ</th>' +
+        '<th class="num">กลับมาวันอื่น</th><th class="num">เวลาต่อคน (กลาง)</th><th class="num">เวลารวม</th>' +
+        (by === "country" ? "" : '<th class="num">จาก ' + esc(rows[0].home || "") + "</th>") + "</tr>";
+      $("#src-table").innerHTML = head + rows.map(function (r) {
+        var thin = r.human === 0 && r.visitors >= 3;
+        return "<tr" + (thin ? ' class="muted"' : "") + "><td>" + esc(srcName(r.value, by)) + (thin ? ' <span class="muted">· ไม่มีใครแตะ น่าจะเป็นบอท</span>' : "") +
+          '</td><td class="num">' + fmt(r.visitors) + '</td><td class="num"><strong>' + fmt(r.human) + '</strong></td><td class="num">' + fmt(r.played) +
+          '</td><td class="num">' + fmt(r.finished) + '</td><td class="num">' + fmt(r.returned) + " (" + shareOf(r.returned, r.human || r.visitors) + ")" +
+          '</td><td class="num">' + (r.human ? mins(r.median_secs) : "–") + '</td><td class="num">' + (r.human ? mins(r.total_secs) : "–") + "</td>" +
+          (by === "country" ? "" : '<td class="num">' + shareOf(r.home_share * r.visitors, r.visitors) + "</td>") + "</tr>";
+      }).join("");
+      var measured = rows.reduce(function (a, r) { return a + r.measured; }, 0), human = rows.reduce(function (a, r) { return a + r.human; }, 0);
+      $("#src-note").textContent = "แตะจริง = แตะหรือกดในหน้าแล้ว (บอทเปิดลิงก์มักไม่แตะ) · เวลา = ช่วงที่หน้าเปิดอยู่และมีการแตะใน 30 วินาทีล่าสุด" +
+        (measured < human ? " (คนที่เข้ามาก่อนเกมเริ่มส่งเวลานี้ ใช้เวลาจากเหตุการณ์แรกถึงสุดท้ายแทน: " + fmt(human - measured) + " จาก " + fmt(human) + " คน)" : "");
+    }).catch(noop);
+
+    api("hours?touched=1&days=" + state.days).then(function (h) {
+      $("#hours").innerHTML = columns(h.hours, function (x) { return x.k % 3 === 0 ? String(x.k).padStart(2, "0") : ""; });
+      var wd = ["อา", "จ", "อ", "พ", "พฤ", "ศ", "ส"];
+      var w = h.weekdays.slice(1).concat(h.weekdays.slice(0, 1)); // Monday first
+      $("#weekdays").innerHTML = columns(w, function (x) { return wd[x.k]; });
+    }).catch(noop);
+  }
+
+  function columns(list, label) {
+    var top = Math.max.apply(null, list.map(function (x) { return x.users; })) || 1;
+    return list.map(function (x) {
+      return '<div class="col" title="' + esc(label(x) || x.k) + " · " + fmt(x.users) + ' คน"><span class="n">' + (x.users ? fmt(x.users) : "") +
+        '</span><div class="b' + (x.users === top && x.users > 0 ? " peak" : "") + '" style="height:' + (x.users / top * 100).toFixed(1) +
+        '%"></div><span class="l">' + esc(label(x)) + "</span></div>";
+    }).join("");
   }
 
   function bars(rows, field, mono) {
@@ -739,6 +804,7 @@
 
   $$(".tabs button").forEach(function (b) { b.addEventListener("click", function () { state.tab = b.dataset.tab; render(); }); });
   $$(".seg button[data-days]").forEach(function (b) { b.addEventListener("click", function () { state.days = Number(b.dataset.days); render(); }); });
+  $$("#src-by button").forEach(function (b) { b.addEventListener("click", function () { state.srcBy = b.dataset.by; loadSources(); }); });
   $$(".seg button[data-aud]").forEach(function (b) {
     b.addEventListener("click", function () {
       state.aud = b.dataset.aud;

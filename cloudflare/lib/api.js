@@ -109,7 +109,7 @@ class BadRequest extends Error {}
 const cache = new Map();
 const TTL = {
   overview: 60, trend: 60, breakdown: 60, events: 300, funnel: 120, retention: 600,
-  live: 3, seo: 120, vitals: 300, insights: 300,
+  live: 3, seo: 120, vitals: 300, insights: 300, sources: 120, hours: 120,
 };
 
 function intParam(q, name, def, lo, hi, msg) {
@@ -211,6 +211,13 @@ async function compute(route, q, d, appId, off, now) {
       const [cur, prev] = await Promise.all([store.visits(d, appId, r, off, aud), store.visits(d, appId, previous(r), off, aud)]);
       return buildSEO(cur, prev, r, off);
     }
+    case "sources": {
+      const by = q.get("by") || "source";
+      if (!["source", "country", "device"].includes(by)) throw new BadRequest("by must be source, country or device");
+      return store.sources(d, appId, daysRange(now, days(), off), by, off, aud);
+    }
+    case "hours":
+      return store.hours(d, appId, daysRange(now, days(), off), q.get("event") || "", off, aud, q.get("touched") === "1");
     case "vitals":
       return store.vitals(d, appId, daysRange(now, days(), off), aud);
     case "insights": {

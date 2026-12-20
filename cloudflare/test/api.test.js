@@ -206,3 +206,49 @@ test("real visitors leave out bots and the site's own traffic; aud=all keeps the
   assert.equal(dev.find((x) => x.value === "Bot").users, 3);
   assert.deepEqual((await get(e, "events?days=3")).data.map((x) => x.value).sort(), ["$pageview", "$web_vitals"]);
 });
+
+test("sources: channel, touched, played, time; hours by local hour", async () => {
+  const e = env();
+  const now = Date.now();
+  const t = (s) => iso(now - 3600_000 + s * 1000);
+  const ev = (event, id, s, props = {}, extra = {}) => ({ event, distinct_id: id, session_id: "s_" + id, timestamp: t(s), properties: { $user_agent: UA_MOBILE, ...props }, ...extra });
+  const batch = [
+    // Came from a Google search, played and finished, the game reported 95 active seconds.
+    ev("$pageview", "g1", 0, { $current_url: "https://game.example.com/", $pathname: "/", $referrer: "https://www.google.co.th/" }),
+    ev("game_start", "g1", 5, { player_type: "human", first_src: "google/organic" }),
+    ev("game_end", "g1", 200, { player_type: "human", first_src: "google/organic" }),
+    ev("visit_time", "g1", 210, { player_type: "human", first_src: "google/organic", active: 95, secs: 120 }),
+    // A shorts link opened but never touched: counted as a visitor, not as touched.
+    ev("$pageview", "y1", 0, { $current_url: "https://game.example.com/?utm_source=youtube&utm_medium=shorts", $pathname: "/" }),
+    ev("puzzle_start", "y1", 2, { player_type: "unknown" }),
+    // Direct, touched, no visit_time: time falls back to the session span (40 s).
+    ev("$pageview", "d1", 0, { $current_url: "https://game.example.com/", $pathname: "/" }),
+    ev("puzzle_start", "d1", 40, { player_type: "human" }),
+  ];
+  const res = await post(e, { api_key: "pk_test", sent_at: iso(Date.now()), batch });
+  assert.equal(res.status, 204);
+  const { data } = await get(e, "sources?days=7&aud=all");
+  const by = Object.fromEntries(data.map((r) => [r.value, r]));
+  assert.equal(by["google/organic"].human, 1);
+  assert.equal(by["google/organic"].played, 1);
+  assert.equal(by["google/organic"].finished, 1);
+  assert.equal(by["google/organic"].median_secs, 95);
+  assert.equal(by["youtube/shorts"].visitors, 1);
+  assert.equal(by["youtube/shorts"].human, 0);
+  assert.equal(by.direct.median_secs, 40);
+  const dev = await get(e, "sources?days=7&by=device&aud=all");
+  assert.equal(dev.data[0].value, "Mobile");
+  assert.equal((await get(e, "sources?by=nope")).status, 400);
+  const h = (await get(e, "hours?days=7&aud=all")).data;
+  assert.equal(h.hours.length, 24);
+  assert.equal(h.weekdays.length, 7);
+  assert.equal(h.hours.reduce((a, x) => a + x.events, 0), 8);
+  const hour = new Date(now - 3600_000 + 420 * 60000).getUTCHours(); // TZ_OFFSET_MINUTES 420: Bangkok hour
+  assert.ok(h.hours[hour].events > 0);
+  const touched = (await get(e, "hours?days=7&aud=all&touched=1")).data;
+  assert.equal(touched.hours.reduce((a, x) => a + x.events, 0), 6); // y1 never touched
+  const gs = (await get(e, "hours?days=7&aud=all&event=game_start")).data;
+  assert.equal(gs.hours.reduce((a, x) => a + x.events, 0), 1);
+  const fs = (await get(e, "breakdown?dim=first_src&days=7&aud=all")).data;
+  assert.ok(fs.some((r) => r.value === "google/organic"));
+});
