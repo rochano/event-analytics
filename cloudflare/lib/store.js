@@ -15,6 +15,8 @@ export const DIMENSIONS = {
   utm_medium: "utm_medium", utm_campaign: "utm_campaign",
   player_type: "COALESCE(json_extract(props, '$.player_type'), '')",
   player_stage: "COALESCE(json_extract(props, '$.player_stage'), '')",
+  first_src: "COALESCE(json_extract(props, '$.first_src'), '')",
+  day_n: "COALESCE(json_extract(props, '$.day_n'), '')",
 };
 
 // Who is counted. "real" leaves out bots (by user agent or a scripted browser)
@@ -253,4 +255,117 @@ export function quantile(vals, q) {
 // deleteOld removes rows past the project's retention (run now and then).
 export async function deleteOld(db, appId, retentionDays, now) {
   await db.prepare("DELETE FROM events WHERE app_id = ? AND ts < ?").bind(appId, now - retentionDays * DAY).run();
+}
+
+// ---- Where visitors come from, and how long they stay ----------------------------
+
+// sourceOf names a visitor's channel as "source/medium": the first_src property a
+// site sends (the game remembers the very first visit's channel on the device),
+// else the first event's utm tags, else its referring site, else "direct".
+export function sourceOf(firstSrc, utmSource, utmMedium, referrer) {
+  if (firstSrc) return String(firstSrc).slice(0, 40);
+  const clean = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9._-]/g, "").slice(0, 24);
+  const s = clean(utmSource), m = clean(utmMedium);
+  if (s) return m ? `${s}/${m}` : s;
+  const host = String(referrer || "").replace(/^(www|m|l|lm)\./, "");
+  if (!host || host === "$direct") return "direct";
+  const known = [
+    [/(^|\.)google\./, "google/organic"], [/(^|\.)bing\.com$/, "bing/organic"], [/(^|\.)facebook\.com$/, "facebook/referral"],
+    [/(^|\.)instagram\.com$/, "instagram/referral"], [/(^|\.)youtube\.com$|^youtu\.be$/, "youtube/referral"],
+    [/(^|\.)tiktok\.com$/, "tiktok/referral"], [/(^|\.)line\.me$/, "line/referral"], [/(^|\.)threads\.(net|com)$/, "threads/referral"],
+    [/^t\.co$|(^|\.)x\.com$|(^|\.)twitter\.com$/, "x/referral"], [/chatgpt\.com$|openai\.com$|perplexity\.ai$|gemini\.google\.com$/, "ai/referral"],
+  ];
+  for (const [re, name] of known) if (re.test(host)) return name;
+  return `${clean(host)}/referral`;
+}
+
+// A visitor's time: the "active" seconds the site reports in visit_time events (time
+// the page was on screen and touched in the last 30 s) when it sends them, else the
+// span from first to last event of each session (0 for a one-page visit).
+export async function visitorStats(db, appId, r, off, aud = "all") {
+  const w = `WHERE app_id = ?${audSQL(aud)} AND ts >= ? AND ts < ?`;
+  const [base, srcs, spans] = await Promise.all([
+    // Bare columns come from the row that holds MIN(ts): the visitor's first event in the range.
+    all(db, `SELECT distinct_id AS d, MIN(ts) AS t0, utm_source AS us, utm_medium AS um, referrer_domain AS ref,
+                    country_code AS cc, device_type AS dev,
+                    COUNT(DISTINCT date((ts + ?) / 1000, 'unixepoch')) AS days,
+                    SUM(event = 'game_start') AS gs, SUM(event = 'game_end') AS ge,
+                    SUM(COALESCE(json_extract(props, '$.player_type'), '') = 'human') AS hum,
+                    SUM(event = 'visit_time') AS vt,
+                    SUM(CASE WHEN event = 'visit_time' THEN COALESCE(json_extract(props, '$.active'), 0) ELSE 0 END) AS act
+             FROM events ${w} GROUP BY distinct_id LIMIT 100000`, offMs(off), appId, r.from, r.to),
+    all(db, `SELECT distinct_id AS d, json_extract(props, '$.first_src') AS fs FROM events
+             ${w} AND json_extract(props, '$.first_src') IS NOT NULL GROUP BY distinct_id LIMIT 100000`, appId, r.from, r.to),
+    all(db, `SELECT d, SUM(span) AS span FROM (
+               SELECT distinct_id AS d, session_id, (MAX(ts) - MIN(ts)) / 1000.0 AS span FROM events
+               ${w} AND session_id != '' AND event NOT IN ('$web_vitals', '$pageleave') GROUP BY distinct_id, session_id
+             ) GROUP BY d LIMIT 100000`, appId, r.from, r.to),
+  ]);
+  const fs = new Map(srcs.map((x) => [x.d, x.fs]));
+  const sp = new Map(spans.map((x) => [x.d, x.span || 0]));
+  return base.map((x) => ({
+    id: x.d, first: x.t0, source: sourceOf(fs.get(x.d), x.us, x.um, x.ref), country: x.cc || "", device: x.dev || "",
+    days: x.days || 0, games: x.gs || 0, finished: x.ge || 0, human: (x.hum || 0) > 0,
+    secs: x.vt ? Number(x.act) || 0 : sp.get(x.d) || 0, measured: !!x.vt,
+  }));
+}
+
+// sources groups visitors by channel (by = source | country | device): how many came,
+// how many really touched the page, started and finished a game, came back on another
+// day, and their median time (of the ones who touched the page).
+export async function sources(db, appId, r, by, off, aud = "all") {
+  const list = await visitorStats(db, appId, r, off, aud);
+  const key = by === "country" ? (v) => v.country || "?" : by === "device" ? (v) => v.device || "?" : (v) => v.source;
+  const home = top(list.map((x) => x.country));
+  const groups = new Map();
+  for (const v of list) {
+    const k = key(v);
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(v);
+  }
+  const rows = [...groups.entries()].map(([value, vs]) => {
+    const touched = vs.filter((v) => v.human || v.games);
+    const secs = touched.map((v) => v.secs);
+    return {
+      value, visitors: vs.length, human: touched.length,
+      played: vs.filter((v) => v.games > 0).length, finished: vs.filter((v) => v.finished > 0).length,
+      returned: vs.filter((v) => v.days > 1).length,
+      median_secs: secs.length ? quantile(secs, 0.5) : 0,
+      total_secs: secs.reduce((a, b) => a + b, 0),
+      measured: touched.filter((v) => v.measured).length,
+      top_country: top(vs.map((v) => v.country)), home, home_share: vs.filter((v) => v.country === home).length / vs.length,
+    };
+  });
+  rows.sort((a, b) => b.human - a.human || b.visitors - a.visitors);
+  return rows.slice(0, 30);
+}
+
+function top(values) {
+  const n = new Map();
+  for (const v of values) if (v) n.set(v, (n.get(v) || 0) + 1);
+  let best = "", c = 0;
+  for (const [k, x] of n) if (x > c) { best = k; c = x; }
+  return best;
+}
+
+// hours counts visitors by local hour of the day (0-23) and weekday (0 = Sunday),
+// for one event or (event = "") every event but web vitals.
+// touched keeps only visitors who touched the page (player_type human) or started a game.
+export async function hours(db, appId, r, event, off, aud = "all", touched = false) {
+  const o = offMs(off);
+  const cond = (event ? "event = ?" : "event NOT IN ('$web_vitals', '$pageleave') AND ? = ''") + (touched ?
+    ` AND distinct_id IN (SELECT distinct_id FROM events WHERE app_id = ${Number(appId)} AND ts >= ${Number(r.from)} AND ts < ${Number(r.to)}` +
+    ` AND (event = 'game_start' OR json_extract(props, '$.player_type') = 'human'))` : "");
+  const [h, wd] = await Promise.all([
+    all(db, `SELECT CAST(strftime('%H', (ts + ?) / 1000, 'unixepoch') AS INTEGER) AS k, COUNT(*) AS events, COUNT(DISTINCT distinct_id) AS users
+             FROM events WHERE app_id = ?${audSQL(aud)} AND ts >= ? AND ts < ? AND ${cond} GROUP BY k`, o, appId, r.from, r.to, event),
+    all(db, `SELECT CAST(strftime('%w', (ts + ?) / 1000, 'unixepoch') AS INTEGER) AS k, COUNT(*) AS events, COUNT(DISTINCT distinct_id) AS users
+             FROM events WHERE app_id = ?${audSQL(aud)} AND ts >= ? AND ts < ? AND ${cond} GROUP BY k`, o, appId, r.from, r.to, event),
+  ]);
+  const fill = (rows, n) => {
+    const out = Array.from({ length: n }, (_, k) => ({ k, events: 0, users: 0 }));
+    for (const x of rows) if (x.k >= 0 && x.k < n) out[x.k] = { k: x.k, events: x.events, users: x.users };
+    return out;
+  };
+  return { hours: fill(h, 24), weekdays: fill(wd, 7) };
 }
