@@ -28,6 +28,18 @@ function db(env) {
 
 // ---- Ingest ------------------------------------------------------------------
 
+// Events per IP per minute that one isolate accepts. A busy person sends a few dozen; scripts that flood the
+// public write key (to fake numbers or use up the D1 free plan) get dropped.
+export const MAX_EVENTS_PER_IP_MINUTE = 300;
+const ipEvents = new Map();
+export function ingestFlood(ip, n, now) {
+  if (ipEvents.size > 20_000) ipEvents.clear();
+  const a = ipEvents.get(ip);
+  if (!a || a.reset <= now) { ipEvents.set(ip, { n, reset: now + 60_000 }); return n > MAX_EVENTS_PER_IP_MINUTE; }
+  a.n += n;
+  return a.n > MAX_EVENTS_PER_IP_MINUTE;
+}
+
 export async function handleIngest(request, env, waitUntil = () => {}) {
   if (request.method === "OPTIONS") {
     return new Response(null, {
@@ -51,6 +63,8 @@ export async function handleIngest(request, env, waitUntil = () => {}) {
     return text(e.status || 400, e.message);
   }
   const url = new URL(request.url);
+  // One address sending far more than a person can (per isolate, so a soft cap): drop quietly, answer like success.
+  if (ingestFlood(request.headers.get("CF-Connecting-IP") || "local", parsed.events.length, receivedAt)) return new Response(null, { status: 204 });
   const key = request.headers.get("X-Api-Key") || url.searchParams.get("k") || parsed.apiKey;
   const proj = key ? await byWriteKey(env, key) : null;
   if (!proj) return text(401, "unknown project key");
@@ -440,9 +454,24 @@ const publicProject = (p) => ({
   origins: p.origins, retention_days: p.retentionDays, source: p.source, editable: p.source === "db",
 });
 
+// Wrong admin keys per IP (per isolate): at most 10 tries in 10 minutes, so the key can't be guessed by brute force.
+const adminFails = new Map();
+function adminLocked(ip, now) {
+  const a = adminFails.get(ip);
+  return !!a && a.reset > now && a.n >= 10;
+}
+function adminFailed(ip, now) {
+  if (adminFails.size > 10_000) adminFails.clear();
+  const a = adminFails.get(ip);
+  if (!a || a.reset <= now) adminFails.set(ip, { n: 1, reset: now + 10 * 60_000 });
+  else a.n++;
+}
+
 async function handleAdmin(request, env, sub, now = Date.now()) {
   if (!env.ADMIN_KEY) return json(503, { error: "ยังไม่ได้ตั้ง ADMIN_KEY (Settings > Variables and Secrets)" });
-  if (!sameKey(String(env.ADMIN_KEY).trim(), request.headers.get("X-Admin-Key") || "")) return json(401, { error: "รหัสผู้ดูแลไม่ถูกต้อง" });
+  const ip = request.headers.get("CF-Connecting-IP") || "local";
+  if (adminLocked(ip, now)) return json(429, { error: "ลองหลายครั้งเกินไป รอสักครู่แล้วลองใหม่" });
+  if (!sameKey(String(env.ADMIN_KEY).trim(), request.headers.get("X-Admin-Key") || "")) { adminFailed(ip, now); return json(401, { error: "รหัสผู้ดูแลไม่ถูกต้อง" }); }
   try {
     db(env);
     if (sub === "projects" && request.method === "GET") {
