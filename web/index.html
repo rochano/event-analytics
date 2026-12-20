@@ -29,6 +29,7 @@
   <nav class="wrap tabs" aria-label="เมนูรายงาน">
     <button type="button" data-tab="overview" class="on">ภาพรวม</button>
     <button type="button" data-tab="seo">SEO</button>
+    <button type="button" data-tab="security">ความปลอดภัย</button>
     <button type="button" data-tab="youtube">YouTube</button>
     <button type="button" data-tab="social">Social</button>
     <button type="button" data-tab="funnel">Funnel</button>
@@ -132,6 +133,28 @@
         <li>ลงลิงก์เกมในที่ที่ AI ชอบอ้างอิง เช่น itch.io, Reddit, Pantip, YouTube และกลุ่ม Facebook</li>
         <li>ดูแท็บนี้ทุกสัปดาห์: Organic Search และ AI ควรค่อย ๆ เพิ่มขึ้น และ LCP บนมือถือควรต่ำกว่า 2.5 วินาที</li>
       </ul>
+    </div>
+  </section>
+
+  <section id="tab-security" class="tab hidden">
+    <div class="card">
+      <div class="card-head"><h2 id="sec-title">ผลตรวจความปลอดภัยล่าสุด</h2><span class="muted" id="sec-when"></span></div>
+      <div id="sec-head"><p class="muted">กำลังโหลด...</p></div>
+    </div>
+    <div class="kpis" id="sec-kpis"></div>
+    <div class="card hidden" id="sec-findings-card">
+      <div class="card-head"><h2>สิ่งที่พบ</h2><span class="muted">ที่ยังต้องทำอยู่บนสุด</span></div>
+      <div class="scroll"><table class="table" id="sec-findings"></table></div>
+    </div>
+    <div class="grid2">
+      <div class="card hidden" id="sec-history-card">
+        <h2>ทุกรอบที่ตรวจ</h2>
+        <div class="scroll"><table class="table compact" id="sec-history"></table></div>
+      </div>
+      <div class="card hidden" id="sec-passed-card">
+        <h2>ทดสอบแล้วผ่าน</h2>
+        <ul class="checklist" id="sec-passed"></ul>
+      </div>
     </div>
   </section>
 
