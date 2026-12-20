@@ -15,6 +15,7 @@ import { ACCOUNTS_SCHEMA } from "./accounts.js";
 import * as google from "./google.js";
 import * as youtube from "./youtube.js";
 import * as social from "./social.js";
+import * as security from "./security.js";
 
 const json = (status, body, headers = {}) =>
   new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json", ...headers } });
@@ -154,6 +155,15 @@ export async function handleApi(request, env, now = Date.now(), waitUntil = (p) 
   if (route === "google" || route === "google/sync") return handleGoogle(request, env, route, proj, off, now, waitUntil);
   if (route === "youtube" || route === "youtube/sync") return handleYouTube(request, env, route, proj, off, now, waitUntil);
   if (route === "social" || route === "social/sync") return handleSocial(request, env, route, proj, off, now, waitUntil);
+  if (route === "security") {
+    if (request.method !== "GET") return json(405, { error: "use GET (saving a round needs the admin key: PUT /api/admin/security/{app_id})" });
+    try {
+      return json(200, { data: await security.report(db(env), proj.appId), computed_at: new Date(now).toISOString() });
+    } catch (e) {
+      console.error("security failed", e && e.message);
+      return json(e.status || 500, { error: e.status ? e.message : "query failed" });
+    }
+  }
   if (!TTL[route]) return json(404, { error: "not found" });
 
   const q = new URLSearchParams(url.searchParams);
@@ -483,6 +493,25 @@ async function handleAdmin(request, env, sub, now = Date.now()) {
     const m = /^projects\/(\d+)$/.exec(sub);
     if (m && request.method === "PATCH") {
       return json(200, { data: publicProject(await updateProject(env, Number(m[1]), await request.json().catch(() => ({})))) });
+    }
+    // Security check rounds: GET the latest, PUT one round (same date = update), DELETE one by date.
+    const msec = /^security\/(\d+)(?:\/(\d{4}-\d{2}-\d{2}))?$/.exec(sub);
+    if (msec) {
+      const appId = Number(msec[1]);
+      if (!(await allProjects(env)).some((p) => p.appId === appId)) throw new AdminError(404, "ไม่พบโปรเจกต์");
+      if (!msec[2] && request.method === "GET") return json(200, { data: await security.latestRound(db(env), appId) });
+      if (!msec[2] && request.method === "PUT") {
+        try {
+          return json(200, { data: await security.saveRound(db(env), appId, await request.json().catch(() => null), now) });
+        } catch (e) {
+          if (e instanceof security.SecurityError) throw new AdminError(400, e.message);
+          throw e;
+        }
+      }
+      if (msec[2] && request.method === "DELETE") {
+        if (!(await security.deleteRound(db(env), appId, msec[2]))) throw new AdminError(404, "ไม่พบรอบตรวจวันนั้น");
+        return json(200, { data: { deleted: msec[2] } });
+      }
     }
     if (sub === "google" && request.method === "GET") {
       const links = new Map((await google.allLinks(db(env))).map((l) => [l.app_id, l]));

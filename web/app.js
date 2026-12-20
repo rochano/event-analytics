@@ -632,6 +632,91 @@
     }).catch(noop);
   }
 
+  // ---- Security ----------------------------------------------------------------
+
+  var SEV = { critical: ["ร้ายแรงมาก", "sev-c"], high: ["ร้ายแรง", "sev-h"], medium: ["ปานกลาง", "sev-m"], low: ["ต่ำ", "sev-l"] };
+  var STAT = {
+    open: ["ยังไม่แก้", "st-open"], waiting: ["รอเจ้าของทำ", "st-wait"], partial: ["แก้บางส่วน", "st-part"],
+    fixed: ["แก้แล้ว", "st-fixed"], accepted: ["ยอมรับความเสี่ยง", "st-acc"]
+  };
+  var thMonths = ["ม.ค.", "ก.พ.", "มี.ค.", "เม.ย.", "พ.ค.", "มิ.ย.", "ก.ค.", "ส.ค.", "ก.ย.", "ต.ค.", "พ.ย.", "ธ.ค."];
+  function thDay(d) { var p = String(d || "").split("-"); return p.length === 3 ? Number(p[2]) + " " + thMonths[Number(p[1]) - 1] + " " + p[0] : esc(d); }
+  function daysFrom(d) { return Math.round((Date.parse(d + "T00:00:00Z") - Date.parse(new Date().toISOString().slice(0, 10) + "T00:00:00Z")) / 86400000); }
+  function safeUrl(u) { return /^https:\/\//.test(String(u || "")) ? esc(u) : ""; }
+  function pill(map, k) { var x = map[k] || [k, ""]; return '<span class="pill ' + x[1] + '">' + esc(x[0]) + "</span>"; }
+
+  function loadSecurity() {
+    api("security").then(function (r) {
+      if (state.tab !== "security") return;
+      renderSecurity(r);
+    }).catch(function (e) {
+      $("#sec-head").innerHTML = '<p class="muted">โหลดผลตรวจไม่สำเร็จ: ' + esc(e.message) + "</p>";
+    });
+  }
+
+  function renderSecurity(r) {
+    var l = r.latest;
+    ["#sec-findings-card", "#sec-history-card", "#sec-passed-card"].forEach(function (s) { $(s).classList.add("hidden"); });
+    if (!l) {
+      $("#sec-when").textContent = "";
+      $("#sec-kpis").innerHTML = "";
+      $("#sec-head").innerHTML = '<p class="muted">ยังไม่มีผลตรวจ ผู้ดูแลบันทึกผลแต่ละรอบได้ที่ <a href="admin.html#security">หน้าผู้ดูแล</a></p>';
+      return;
+    }
+    var c = l.counts;
+    var open = { critical: c.critical.unresolved, high: c.high.unresolved, medium: c.medium.unresolved, low: c.low.unresolved };
+    var verdict = open.critical + open.high > 0 ? ["bad", "มีเรื่องร้ายแรงที่ยังไม่แก้ ควรรีบแก้"]
+      : open.medium > 0 ? ["warn", "ไม่มีเรื่องร้ายแรง แต่ยังมีเรื่องระดับปานกลางที่ต้องทำต่อ"]
+      : ["good", "ไม่มีเรื่องร้ายแรงหรือปานกลางค้างอยู่"];
+    var ago = -daysFrom(l.checked_on);
+    $("#sec-title").textContent = "ผลตรวจความปลอดภัยล่าสุด" + (l.title ? " · " + l.title : "");
+    $("#sec-when").textContent = "ตรวจเมื่อ " + thDay(l.checked_on) + (ago > 0 ? " (" + ago + " วันก่อน)" : ago === 0 ? " (วันนี้)" : "");
+    var next = "";
+    if (l.next_check) {
+      var dn = daysFrom(l.next_check);
+      next = '<span>รอบหน้า: <strong>' + thDay(l.next_check) + "</strong>" + (dn > 0 ? " (อีก " + dn + " วัน)" : dn === 0 ? " (วันนี้)" : ' <span class="late">เลยกำหนด ' + (-dn) + " วัน</span>") + "</span>";
+    }
+    var link = safeUrl(l.report_url);
+    $("#sec-head").innerHTML =
+      '<ul class="insights"><li class="' + verdict[0] + '"><i></i><span>' + verdict[1] + "</span></li></ul>" +
+      (l.summary ? '<p class="sec-summary">' + esc(l.summary) + "</p>" : "") +
+      '<div class="sec-meta">' + (l.scope ? "<span>ขอบเขต: " + esc(l.scope) + "</span>" : "") + next +
+      (link ? '<a href="' + link + '" target="_blank" rel="noopener noreferrer">เปิดรายงานเต็ม →</a>' : "") + "</div>";
+
+    $("#sec-kpis").innerHTML = ["critical", "high", "medium", "low"].filter(function (s) { return s !== "critical" || c.critical.found; }).map(function (s) {
+      var x = c[s];
+      var sub = !x.found ? '<span class="delta good">ไม่พบ</span>'
+        : x.unresolved ? '<span class="delta bad">ยังค้าง ' + x.unresolved + " ข้อ</span>"
+        : '<span class="delta good">จัดการครบแล้ว</span>';
+      var fixed = x.found ? '<span class="muted">แก้แล้ว ' + x.fixed + "/" + x.found + "</span>" : "";
+      return '<div class="kpi"><span class="label">' + pill(SEV, s) + '</span><span class="value">' + x.found + "</span>" + sub + fixed + "</div>";
+    }).join("");
+
+    if (l.findings.length) {
+      $("#sec-findings-card").classList.remove("hidden");
+      $("#sec-findings").innerHTML = "<thead><tr><th>รหัส</th><th>ระดับ</th><th>เรื่อง</th><th>ส่วนไหน</th><th>สถานะ</th><th>หมายเหตุ</th></tr></thead><tbody>" +
+        l.findings.map(function (f) {
+          return '<tr><td class="mono">' + esc(f.id) + "</td><td>" + pill(SEV, f.severity) + "</td><td>" + esc(f.title) + "</td><td>" + esc(f.area) +
+            "</td><td>" + pill(STAT, f.status) + (f.fixed_on ? '<div class="muted">' + thDay(f.fixed_on) + "</div>" : "") + '</td><td class="muted">' + esc(f.note) + "</td></tr>";
+        }).join("") + "</tbody>";
+    }
+    if (r.history.length) {
+      $("#sec-history-card").classList.remove("hidden");
+      $("#sec-history").innerHTML = '<thead><tr><th>วันที่</th><th class="num">ร้ายแรง</th><th class="num">ปานกลาง</th><th class="num">ต่ำ</th><th class="num">ยังค้าง</th><th></th></tr></thead><tbody>' +
+        r.history.map(function (h) {
+          var u = safeUrl(h.report_url);
+          return "<tr><td>" + thDay(h.checked_on) + (h.title ? ' <span class="muted">' + esc(h.title) + "</span>" : "") +
+            '</td><td class="num">' + (h.counts.critical.found + h.counts.high.found) + '</td><td class="num">' + h.counts.medium.found +
+            '</td><td class="num">' + h.counts.low.found + '</td><td class="num">' + (h.unresolved ? '<strong class="late">' + h.unresolved + "</strong>" : "0") +
+            "</td><td>" + (u ? '<a href="' + u + '" target="_blank" rel="noopener noreferrer">รายงาน</a>' : "") + "</td></tr>";
+        }).join("") + "</tbody>";
+    }
+    if (l.passed && l.passed.length) {
+      $("#sec-passed-card").classList.remove("hidden");
+      $("#sec-passed").innerHTML = l.passed.map(function (p) { return "<li>" + esc(p) + "</li>"; }).join("");
+    }
+  }
+
   // ---- Funnel ---------------------------------------------------------------
 
   // Steps are remembered per project. Without saved steps, guess them from
@@ -789,6 +874,7 @@
     clearInterval(state.liveTimer);
     if (state.tab === "overview") { loadOverview(); loadInsights(); }
     if (state.tab === "seo") loadSEO();
+    if (state.tab === "security") loadSecurity();
     if (state.tab === "youtube") loadYouTube();
     if (state.tab === "social") loadSocial();
     if (state.tab === "funnel") loadFunnel();

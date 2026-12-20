@@ -68,6 +68,20 @@
       <p class="msg" id="so-msg"></p>
       <div id="so-list" style="margin-top:12px"></div>
     </div>
+    <div class="card" id="security">
+      <div class="card-head"><h2>บันทึกผลตรวจความปลอดภัย</h2><span class="muted" id="sec-latest"></span></div>
+      <p class="muted">วางผลตรวจหนึ่งรอบเป็น JSON แล้วกดบันทึก ผลจะขึ้นในแท็บ ความปลอดภัย ของ dashboard ถ้าวันที่ (checked_on) ซ้ำกับรอบเดิม จะเป็นการแก้รอบนั้น (เช่น อัปเดตสถานะเมื่อแก้ข้อไหนเสร็จ) <a href="https://github.com/rochano/event-analytics/blob/main/docs/security-tab.md" target="_blank" rel="noopener">รูปแบบข้อมูล</a></p>
+      <form id="sec-form" style="display:flex;flex-direction:column;gap:10px;margin-top:12px">
+        <div class="row wrap-row">
+          <label for="sec-project" class="muted">โปรเจกต์</label>
+          <select id="sec-project"></select>
+          <button class="ghost" type="button" id="sec-load">โหลดรอบล่าสุดมาแก้</button>
+        </div>
+        <label for="sec-json" class="sr">ผลตรวจ (JSON)</label>
+        <textarea id="sec-json" rows="12" spellcheck="false" style="font:12.5px ui-monospace,Menlo,monospace;padding:10px;border:1px solid #D1D5DB;border-radius:8px;width:100%" placeholder='{"checked_on":"2027-01-01","findings":[{"id":"M1","severity":"medium","title":"...","status":"open"}]}'></textarea>
+        <div class="row"><button class="primary" type="submit">บันทึก</button><span class="msg" id="sec-msg"></span></div>
+      </form>
+    </div>
     <div class="card">
       <div class="card-head"><h2>ลูกค้าที่สมัครใช้งาน</h2><span class="muted" id="users-month"></span></div>
       <div class="scroll" style="margin-top:12px"><table class="table compact">
@@ -306,6 +320,35 @@
     if (q.get("social_error")) { m.className = "msg err"; m.textContent = q.get("social_error"); }
     if (q.get("social") || q.get("social_error")) history.replaceState(null, "", location.pathname + "#social");
   })();
+  function loadSecurity(list) {
+    var sel = $("#sec-project");
+    var keep = sel.value;
+    sel.innerHTML = list.map(function (p) { return '<option value="' + p.app_id + '">' + esc(p.name || "#" + p.app_id) + " (#" + p.app_id + ")</option>"; }).join("");
+    if (keep) sel.value = keep;
+    showLatest();
+  }
+  function showLatest(fill) {
+    var id = $("#sec-project").value;
+    if (!id) return;
+    api("GET", "security/" + id).then(function (r) {
+      $("#sec-latest").textContent = r ? "ล่าสุด: " + r.checked_on + " (" + r.findings.length + " ข้อ)" : "ยังไม่มีผลตรวจ";
+      if (fill && r) $("#sec-json").value = JSON.stringify(r, null, 2);
+    }).catch(function (e) { $("#sec-latest").textContent = e.message; });
+  }
+  $("#sec-project").addEventListener("change", function () { showLatest(); });
+  $("#sec-load").addEventListener("click", function () { showLatest(true); });
+  $("#sec-form").addEventListener("submit", function (e) {
+    e.preventDefault();
+    var msg = $("#sec-msg");
+    var body;
+    try { body = JSON.parse($("#sec-json").value); } catch (x) { msg.className = "msg err"; msg.textContent = "JSON ไม่ถูกต้อง: " + x.message; return; }
+    msg.className = "msg"; msg.textContent = "กำลังบันทึก...";
+    api("PUT", "security/" + $("#sec-project").value, body).then(function (r) {
+      msg.className = "msg ok"; msg.textContent = "บันทึกรอบ " + r.checked_on + " แล้ว (" + r.findings.length + " ข้อ)";
+      showLatest();
+    }).catch(function (err) { msg.className = "msg err"; msg.textContent = err.message; });
+  });
+
   function load() {
     loadUsers().catch(function () {});
     loadSocial().catch(function (e) { $("#so-list").innerHTML = '<p class="msg err">' + esc(e.message) + "</p>"; });
@@ -316,6 +359,7 @@
       $("#app").classList.remove("hidden");
       $("#logout").classList.remove("hidden");
       render(list);
+      loadSecurity(list);
     });
   }
 
