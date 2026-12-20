@@ -121,6 +121,13 @@
     if (s < 60) return s + " วิ";
     return Math.floor(s / 60) + " น. " + (s % 60 ? (s % 60) + " วิ" : "");
   }
+  // Time is only trusted where the site sent visit_time for most of the row's people; older visits only have the span
+  // between their first and last event (one-event visits count as 0 s), so those cells say "ยังวัดไม่ได้".
+  function timeCell(r, text) {
+    if (!r.human) return "–";
+    if (r.measured * 2 < r.human) return '<span class="muted" title="ยังไม่มีเวลาเล่นจริงจากเกม (เริ่มวัด 20 ธ.ค.)">ยังวัดไม่ได้</span>';
+    return text;
+  }
   function shareOf(a, b) { return b ? Math.round(a / b * 100) + "%" : "–"; }
 
   function loadSources() {
@@ -137,12 +144,12 @@
         return "<tr" + (thin ? ' class="muted"' : "") + "><td>" + esc(srcName(r.value, by)) + (thin ? ' <span class="muted">· ไม่มีใครแตะ น่าจะเป็นบอท</span>' : "") +
           '</td><td class="num">' + fmt(r.visitors) + '</td><td class="num"><strong>' + fmt(r.human) + '</strong></td><td class="num">' + fmt(r.played) +
           '</td><td class="num">' + fmt(r.finished) + '</td><td class="num">' + fmt(r.returned) + " (" + shareOf(r.returned, r.human || r.visitors) + ")" +
-          '</td><td class="num">' + (r.human ? mins(r.median_secs) : "–") + '</td><td class="num">' + (r.human ? mins(r.total_secs) : "–") + "</td>" +
+          '</td><td class="num">' + timeCell(r, mins(r.median_secs)) + '</td><td class="num">' + timeCell(r, mins(r.total_secs)) + "</td>" +
           (by === "country" ? "" : '<td class="num">' + shareOf(r.home_share * r.visitors, r.visitors) + "</td>") + "</tr>";
       }).join("");
       var measured = rows.reduce(function (a, r) { return a + r.measured; }, 0), human = rows.reduce(function (a, r) { return a + r.human; }, 0);
       $("#src-note").textContent = "แตะจริง = แตะหรือกดในหน้าแล้ว (บอทเปิดลิงก์มักไม่แตะ) · เวลา = ช่วงที่หน้าเปิดอยู่และมีการแตะใน 30 วินาทีล่าสุด" +
-        (measured < human ? " (คนที่เข้ามาก่อนเกมเริ่มส่งเวลานี้ ใช้เวลาจากเหตุการณ์แรกถึงสุดท้ายแทน: " + fmt(human - measured) + " จาก " + fmt(human) + " คน)" : "");
+        (measured < human ? " · ยังวัดเวลาไม่ได้ " + fmt(human - measured) + " จาก " + fmt(human) + " คน (เข้ามาก่อนเกมเริ่มส่งเวลาเล่นจริง) ช่องที่มีคนวัดได้ไม่ถึงครึ่งจะขึ้นว่า ยังวัดไม่ได้" : "");
     }).catch(noop);
 
     api("hours?touched=1&days=" + state.days).then(function (h) {
