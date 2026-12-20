@@ -1,0 +1,104 @@
+// D1's free plan allows 5M rows read a day. These tests count the rows the dashboard reads from events, so a
+// change that scans the whole table on every query (what used up the quota on 2026-12-20) fails here.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { fakeD1 } from "./d1.js";
+import { handleApi, resetMemoryCache, TTL } from "../lib/api.js";
+import { ensureSchema, insertRows, isBotRow, SCHEMA } from "../lib/schema.js";
+
+const DAY = 86_400_000;
+const NOW = Date.UTC(2026, 11, 20, 12);
+
+function row(ts, id, event = "$pageview", extra = {}) {
+  return {
+    ts, event, uuid: "", distinct_id: id, session_id: id + "-s", url: "", pathname: "/", referrer_domain: "", utm_source: "",
+    utm_medium: "", utm_campaign: "", country_code: "TH", device_type: "Mobile", os: "", browser: "", props: "{}", ...extra,
+  };
+}
+
+// old: rows older than 90 days; recent: rows in the last day.
+async function setup(old, recent) {
+  const d = fakeD1();
+  await ensureSchema(d);
+  const rows = [];
+  for (let i = 0; i < old; i++) rows.push(row(NOW - 100 * DAY - i * 1000, "old" + (i % 50)));
+  for (let i = 0; i < recent; i++) rows.push(row(NOW - 3600_000 - i * 1000, "u" + (i % 10)));
+  rows.push(row(NOW - 3600_000, "crawler", "$pageview", { device_type: "Bot" }));
+  rows.push(row(NOW - 3600_000, "preview", "$web_vitals", { props: JSON.stringify({ fcp: 23000 }) }));
+  for (let i = 0; i < rows.length; i += 200) await insertRows(d, 1, rows.slice(i, i + 200));
+  // Count every row read from events through a view with a counting function.
+  const meter = { n: 0 };
+  d.raw.function("cnt", { deterministic: false }, () => { meter.n++; return 1; });
+  d.raw.exec("ALTER TABLE events RENAME TO events_raw; CREATE TEMP VIEW events AS SELECT * FROM events_raw WHERE cnt();");
+  return { e: { DB: d, PROJECTS: "1|pk|rk|*", TZ_OFFSET_MINUTES: "420" }, meter };
+}
+
+async function get(e, path) {
+  const saves = [];
+  const res = await handleApi(new Request("https://a.pages.dev/api/" + path, { headers: { "X-Read-Key": "rk" } }), e, NOW, (p) => saves.push(p));
+  await Promise.all(saves);
+  return { res, body: await res.json() };
+}
+
+test("bot visitors are recorded at ingest and left out of real reports", async () => {
+  assert.equal(isBotRow(row(0, "a", "$pageview", { device_type: "Bot" })), true);
+  assert.equal(isBotRow(row(0, "a", "$web_vitals", { props: '{"fcp":23000}' })), true);
+  assert.equal(isBotRow(row(0, "a", "$web_vitals", { props: '{"fcp":23000,"inp":80}' })), false); // touched: a person
+  assert.equal(isBotRow(row(0, "a", "$web_vitals", { props: '{"fcp":900}' })), false);
+  const { e } = await setup(0, 20);
+  resetMemoryCache();
+  const ids = e.DB.raw.prepare("SELECT distinct_id FROM bots ORDER BY distinct_id").all().map((r) => r.distinct_id);
+  assert.deepEqual(ids, ["crawler", "preview"]);
+  const real = await get(e, "overview?days=1");
+  assert.equal(real.body.data.current.visitors, 10);
+  const all = await get(e, "overview?days=1&aud=all");
+  assert.equal(all.body.data.current.visitors, 12);
+});
+
+test("bots stored before the bots table existed are filled in once", async () => {
+  const d = fakeD1();
+  d.raw.exec(SCHEMA[0]);
+  d.raw.prepare("INSERT INTO events (app_id, ts, event, distinct_id, device_type, props) VALUES (1, 1, '$pageview', 'oldbot', 'Bot', '{}')").run();
+  d.raw.prepare("INSERT INTO events (app_id, ts, event, distinct_id, device_type, props) VALUES (1, 1, '$web_vitals', 'slow', 'Mobile', '{\"fcp\":16000}')").run();
+  d.raw.prepare("INSERT INTO events (app_id, ts, event, distinct_id, device_type, props) VALUES (1, 1, '$pageview', 'person', 'Mobile', '{}')").run();
+  await ensureSchema(d);
+  assert.deepEqual(d.raw.prepare("SELECT distinct_id FROM bots ORDER BY 1").all().map((r) => r.distinct_id), ["oldbot", "slow"]);
+});
+
+test("real-visitor reports read only the rows in their date range", async () => {
+  const { e, meter } = await setup(5000, 100);
+  resetMemoryCache();
+  for (const p of ["overview?days=1", "trend?days=1", "breakdown?dim=pathname&days=1", "sources?days=1", "hours?touched=1&days=1", "seo?days=1"]) {
+    meter.n = 0;
+    const { res } = await get(e, p);
+    assert.equal(res.status, 200, p);
+    // overview reads the range twice (+ previous day + active now); none may touch the 5,000 old rows.
+    assert.ok(meter.n < 1000, `${p} read ${meter.n} event rows`);
+  }
+});
+
+test("a second dashboard load reads the shared cache, not events, even in a new isolate", async () => {
+  const { e, meter } = await setup(0, 200);
+  resetMemoryCache();
+  const paths = ["overview?days=30", "trend?days=30", "breakdown?dim=country_code&limit=8&days=30", "sources?by=source&days=30",
+    "hours?touched=1&days=30", "insights?days=30", "seo?days=30", "vitals?days=30", "events?days=30", "retention?weeks=8"];
+  const first = [];
+  for (const p of paths) {
+    const { res, body } = await get(e, p);
+    assert.equal(res.headers.get("X-Cache"), "miss", p);
+    assert.match(res.headers.get("X-Rows-Read") || "", /^\d+$/);
+    first.push(JSON.stringify(body));
+  }
+  assert.ok(meter.n > 0);
+  resetMemoryCache(); // another isolate
+  meter.n = 0;
+  for (const [i, p] of paths.entries()) {
+    const { res, body } = await get(e, p);
+    assert.equal(res.headers.get("X-Cache"), "shared", p);
+    assert.equal(JSON.stringify(body), first[i]);
+  }
+  assert.equal(meter.n, 0);
+  // Once the time is up, it is computed again.
+  const later = await handleApi(new Request("https://a.pages.dev/api/overview?days=30", { headers: { "X-Read-Key": "rk" } }), e, NOW + TTL.overview * 1000 + 1);
+  assert.equal(later.headers.get("X-Cache"), "miss");
+});
