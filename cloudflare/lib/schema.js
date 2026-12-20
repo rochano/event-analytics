@@ -29,13 +29,54 @@ export const SCHEMA = [
     props           TEXT    NOT NULL DEFAULT '{}'
   )`,
   `CREATE INDEX IF NOT EXISTS events_app_ts ON events (app_id, ts)`,
+  // Visitors that were ever a bot (see isBotRow), kept at ingest so "real visitor" reports skip them by reading this
+  // small table instead of scanning every event again on every query (that scan used up D1's 5M rows/day on 2026-12-20).
+  `CREATE TABLE IF NOT EXISTS bots (
+    app_id      INTEGER NOT NULL,
+    distinct_id TEXT    NOT NULL,
+    PRIMARY KEY (app_id, distinct_id)
+  ) WITHOUT ROWID`,
+  // Finished dashboard answers shared by every isolate (one row read per hit). See handleApi.
+  `CREATE TABLE IF NOT EXISTS api_cache (
+    k    TEXT    PRIMARY KEY,
+    body TEXT    NOT NULL,
+    exp  INTEGER NOT NULL
+  ) WITHOUT ROWID`,
+  `CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL DEFAULT '') WITHOUT ROWID`,
 ];
+
+// A visitor counts as a bot when any event came from a bot (by user agent or a scripted browser), or when their page
+// took 15 s or more to first paint and they never touched it (no INP): link-preview bots running the page in a slow
+// headless browser look exactly like that. The SQL and JS versions must agree.
+export const SLOW_FCP_MS = 15000;
+export const BOT_ROW_SQL = `(device_type = 'Bot' OR (event = '$web_vitals' AND json_type(props, '$.fcp') IN ('integer', 'real')` +
+  ` AND json_extract(props, '$.fcp') >= ${SLOW_FCP_MS} AND json_extract(props, '$.inp') IS NULL))`;
+
+export function isBotRow(row) {
+  if (row.device_type === "Bot") return true;
+  if (row.event !== "$web_vitals") return false;
+  let p;
+  try {
+    p = typeof row.props === "string" ? JSON.parse(row.props) : row.props || {};
+  } catch {
+    return false;
+  }
+  return typeof p.fcp === "number" && p.fcp >= SLOW_FCP_MS && p.inp == null;
+}
 
 const ready = new WeakSet();
 
 export async function ensureSchema(db) {
   if (ready.has(db)) return;
   await db.batch(SCHEMA.map((s) => db.prepare(s)));
+  // Fill bots from the events stored before the table existed: one full scan, once per database.
+  const done = await db.prepare("SELECT v FROM meta WHERE k = 'bots_v1'").first();
+  if (!done) {
+    await db.batch([
+      db.prepare(`INSERT OR IGNORE INTO bots (app_id, distinct_id) SELECT DISTINCT app_id, distinct_id FROM events WHERE ${BOT_ROW_SQL}`),
+      db.prepare("INSERT OR REPLACE INTO meta (k, v) VALUES ('bots_v1', '1')"),
+    ]);
+  }
   ready.add(db);
 }
 
@@ -45,5 +86,11 @@ const insertSQL = `INSERT INTO events (${COLUMNS.join(", ")}) VALUES (${COLUMNS.
 export async function insertRows(db, appId, rows) {
   if (!rows.length) return;
   const stmt = db.prepare(insertSQL);
-  await db.batch(rows.map((r) => stmt.bind(...COLUMNS.map((c) => (c === "app_id" ? appId : r[c])))));
+  const stmts = rows.map((r) => stmt.bind(...COLUMNS.map((c) => (c === "app_id" ? appId : r[c]))));
+  const botIds = [...new Set(rows.filter(isBotRow).map((r) => r.distinct_id))];
+  if (botIds.length) {
+    const bot = db.prepare("INSERT OR IGNORE INTO bots (app_id, distinct_id) VALUES (?, ?)");
+    for (const id of botIds) stmts.push(bot.bind(appId, id));
+  }
+  await db.batch(stmts);
 }

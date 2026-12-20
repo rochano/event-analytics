@@ -24,15 +24,13 @@ export const DIMENSIONS = {
 // owner's devices, the site's own automation and bots it spotted itself.
 // "all" counts everything. Fixed SQL, never user input.
 export const INTERNAL_TYPES = ["owner", "our_bot", "outside_bot"];
-// A visitor is also left out entirely when any of their events was a bot, or when their page took 15 s or more to
-// first paint and they never touched it (no INP). Real phones paint in a few seconds; link-preview bots that run the
-// page in a slow headless browser show up exactly like that (seen on the chess game: about 23 s, every time).
-export const SLOW_FCP_MS = 15000;
-export function audSQL(aud) {
+// A visitor is also left out entirely when any of their events was a bot (the bots table, filled at ingest; see
+// isBotRow in schema.js). appId is a number from the project list, never user input.
+export { SLOW_FCP_MS } from "./schema.js";
+export function audSQL(aud, appId) {
   if (aud !== "real") return "";
   return ` AND device_type != 'Bot' AND COALESCE(json_extract(props, '$.player_type'), '') NOT IN (${INTERNAL_TYPES.map((t) => `'${t}'`).join(", ")})` +
-    ` AND distinct_id NOT IN (SELECT distinct_id FROM events WHERE device_type = 'Bot' OR (event = '$web_vitals'` +
-    ` AND json_extract(props, '$.fcp') >= ${SLOW_FCP_MS} AND json_extract(props, '$.inp') IS NULL))`;
+    ` AND distinct_id NOT IN (SELECT distinct_id FROM bots WHERE app_id = ${Number(appId)})`;
 }
 
 async function all(db, sql, ...args) {
@@ -41,7 +39,7 @@ async function all(db, sql, ...args) {
 }
 
 async function first(db, sql, ...args) {
-  return (await db.prepare(sql).bind(...args).first()) || {};
+  return (await all(db, sql, ...args))[0] || {};
 }
 
 // A bounce is a session with one page view and no game or custom event, so a
@@ -49,12 +47,12 @@ async function first(db, sql, ...args) {
 export async function overview(db, appId, r, aud = "all") {
   const a = await first(db,
     `SELECT COUNT(DISTINCT distinct_id) AS v, COALESCE(SUM(event = '$pageview'), 0) AS pv, COUNT(*) AS e
-     FROM events WHERE app_id = ?${audSQL(aud)} AND ts >= ? AND ts < ?`, appId, r.from, r.to);
+     FROM events WHERE app_id = ?${audSQL(aud, appId)} AND ts >= ? AND ts < ?`, appId, r.from, r.to);
   const s = await first(db,
     `SELECT COUNT(*) AS n, COALESCE(SUM(pv <= 1 AND ce = 0), 0) AS b, AVG((en - st) / 1000.0) AS avg
      FROM (SELECT session_id, MIN(ts) AS st, MAX(ts) AS en, SUM(event = '$pageview') AS pv,
                   SUM(substr(event, 1, 1) != '$') AS ce
-           FROM events WHERE app_id = ?${audSQL(aud)} AND ts >= ? AND ts < ? AND session_id != ''
+           FROM events WHERE app_id = ?${audSQL(aud, appId)} AND ts >= ? AND ts < ? AND session_id != ''
            GROUP BY session_id)`, appId, r.from, r.to);
   const n = s.n || 0;
   return {
@@ -64,7 +62,7 @@ export async function overview(db, appId, r, aud = "all") {
 }
 
 export async function activeNow(db, appId, now, aud = "all") {
-  const r = await first(db, `SELECT COUNT(DISTINCT distinct_id) AS n FROM events WHERE app_id = ?${audSQL(aud)} AND ts > ?`, appId, now - 5 * 60000);
+  const r = await first(db, `SELECT COUNT(DISTINCT distinct_id) AS n FROM events WHERE app_id = ?${audSQL(aud, appId)} AND ts > ?`, appId, now - 5 * 60000);
   return r.n || 0;
 }
 
@@ -72,7 +70,7 @@ export async function trend(db, appId, r, event, interval, off, aud = "all") {
   const bucket = interval === "hour" ? hourExpr : dayExpr;
   const rows = await all(db,
     `SELECT ${bucket} AS t, COUNT(*) AS events, COUNT(DISTINCT distinct_id) AS users
-     FROM events WHERE app_id = ?${audSQL(aud)} AND ts >= ? AND ts < ? AND (? = '' OR event = ?)
+     FROM events WHERE app_id = ?${audSQL(aud, appId)} AND ts >= ? AND ts < ? AND (? = '' OR event = ?)
      GROUP BY t`, offMs(off), appId, r.from, r.to, event, event);
   const got = {};
   for (const x of rows) got[x.t] = x;
@@ -84,7 +82,7 @@ export async function breakdown(db, appId, r, dim, event, limit, aud = "all") {
   if (!col) throw new Error("unknown dim");
   const rows = await all(db,
     `SELECT ${col} AS value, COUNT(*) AS events, COUNT(DISTINCT distinct_id) AS users
-     FROM events WHERE app_id = ?${audSQL(aud)} AND ts >= ? AND ts < ? AND (? = '' OR event = ?)
+     FROM events WHERE app_id = ?${audSQL(aud, appId)} AND ts >= ? AND ts < ? AND (? = '' OR event = ?)
      GROUP BY value ORDER BY events DESC LIMIT ?`, appId, r.from, r.to, event, event, limit);
   return rows.map((x) => ({ value: x.value ?? "", events: x.events, users: x.users }));
 }
@@ -98,7 +96,7 @@ export async function eventNames(db, appId, r, limit = 100, aud = "all") {
   const ord = await all(db,
     `WITH f AS (
        SELECT distinct_id AS d, event AS e, MIN(ts) AS t FROM events
-       WHERE app_id = ?${audSQL(aud)} AND ts >= ? AND ts < ? GROUP BY d, e
+       WHERE app_id = ?${audSQL(aud, appId)} AND ts >= ? AND ts < ? GROUP BY d, e
      ), n AS (
        SELECT e, ROW_NUMBER() OVER (PARTITION BY d ORDER BY t) AS rn FROM f
      )
@@ -112,7 +110,7 @@ export async function eventNames(db, appId, r, limit = 100, aud = "all") {
 export async function funnel(db, appId, r, steps, window, aud = "all") {
   const rows = await all(db,
     `SELECT distinct_id AS d, event AS e, ts FROM events
-     WHERE app_id = ?${audSQL(aud)} AND ts >= ? AND ts < ? AND event IN (${steps.map(() => "?").join(", ")})
+     WHERE app_id = ?${audSQL(aud, appId)} AND ts >= ? AND ts < ? AND event IN (${steps.map(() => "?").join(", ")})
      ORDER BY distinct_id, ts LIMIT 500000`, appId, r.from, r.to, ...steps);
   const atLevel = new Array(steps.length + 1).fill(0);
   let i = 0;
@@ -152,10 +150,10 @@ export async function retention(db, appId, now, weeks, off, aud = "all") {
   const rows = await all(db,
     `WITH cohort AS (
        SELECT distinct_id, date((MIN(ts) + ?) / 1000, 'unixepoch', 'weekday 0', '-6 days') AS cw
-       FROM events WHERE app_id = ?${audSQL(aud)} GROUP BY distinct_id HAVING cw >= ?
+       FROM events WHERE app_id = ?${audSQL(aud, appId)} GROUP BY distinct_id HAVING cw >= ?
      ), days AS (
        SELECT DISTINCT distinct_id, date((ts + ?) / 1000, 'unixepoch') AS d
-       FROM events WHERE app_id = ?${audSQL(aud)} AND ts >= ?
+       FROM events WHERE app_id = ?${audSQL(aud, appId)} AND ts >= ?
      )
      SELECT c.cw AS w,
             CAST(ROUND((julianday(date(days.d, 'weekday 0', '-6 days')) - julianday(c.cw)) / 7) AS INTEGER) AS n,
@@ -178,7 +176,7 @@ export async function retention(db, appId, now, weeks, off, aud = "all") {
 export async function live(db, appId, now, limit, aud = "all") {
   const rows = await all(db,
     `SELECT ts, event, distinct_id, pathname, country_code, device_type, props FROM events
-     WHERE app_id = ?${audSQL(aud)} AND ts > ? ORDER BY ts DESC LIMIT ?`, appId, now - DAY, limit);
+     WHERE app_id = ?${audSQL(aud, appId)} AND ts > ? ORDER BY ts DESC LIMIT ?`, appId, now - DAY, limit);
   return rows.map((x) => ({
     timestamp: new Date(x.ts).toISOString(), event: x.event, distinct_id: x.distinct_id, pathname: x.pathname,
     country: x.country_code, device: x.device_type, properties: x.props,
@@ -196,7 +194,7 @@ export async function visits(db, appId, r, off, aud = "all") {
               utm_source AS src, utm_medium AS um,
               (SUM(event = '$pageview') <= 1 AND SUM(substr(event, 1, 1) != '$') = 0) AS bounced
        FROM events
-       WHERE app_id = ?${audSQL(aud)} AND ts >= ? AND ts < ? AND session_id != '' AND event NOT IN ('$web_vitals', '$pageleave')
+       WHERE app_id = ?${audSQL(aud, appId)} AND ts >= ? AND ts < ? AND session_id != '' AND event NOT IN ('$web_vitals', '$pageleave')
        GROUP BY session_id
        HAVING st >= ?
      )
@@ -212,7 +210,7 @@ export async function vitals(db, appId, r, aud = "all") {
   const rows = await all(db,
     `SELECT device_type AS device, pathname AS page,
             ${VITAL_NAMES.map((m) => `json_extract(props, '$.${m}') AS ${m}`).join(", ")}
-     FROM events WHERE app_id = ?${audSQL(aud)} AND ts >= ? AND ts < ? AND event = '$web_vitals' LIMIT 100000`, appId, r.from, r.to);
+     FROM events WHERE app_id = ?${audSQL(aud, appId)} AND ts >= ? AND ts < ? AND event = '$web_vitals' LIMIT 100000`, appId, r.from, r.to);
   const group = (keyOf, limit) => {
     const g = new Map();
     for (const x of rows) {
@@ -283,7 +281,7 @@ export function sourceOf(firstSrc, utmSource, utmMedium, referrer) {
 // the page was on screen and touched in the last 30 s) when it sends them, else the
 // span from first to last event of each session (0 for a one-page visit).
 export async function visitorStats(db, appId, r, off, aud = "all") {
-  const w = `WHERE app_id = ?${audSQL(aud)} AND ts >= ? AND ts < ?`;
+  const w = `WHERE app_id = ?${audSQL(aud, appId)} AND ts >= ? AND ts < ?`;
   const [base, srcs, spans] = await Promise.all([
     // Bare columns come from the row that holds MIN(ts): the visitor's first event in the range.
     all(db, `SELECT distinct_id AS d, MIN(ts) AS t0, utm_source AS us, utm_medium AS um, referrer_domain AS ref,
@@ -358,9 +356,9 @@ export async function hours(db, appId, r, event, off, aud = "all", touched = fal
     ` AND (event = 'game_start' OR json_extract(props, '$.player_type') = 'human'))` : "");
   const [h, wd] = await Promise.all([
     all(db, `SELECT CAST(strftime('%H', (ts + ?) / 1000, 'unixepoch') AS INTEGER) AS k, COUNT(*) AS events, COUNT(DISTINCT distinct_id) AS users
-             FROM events WHERE app_id = ?${audSQL(aud)} AND ts >= ? AND ts < ? AND ${cond} GROUP BY k`, o, appId, r.from, r.to, event),
+             FROM events WHERE app_id = ?${audSQL(aud, appId)} AND ts >= ? AND ts < ? AND ${cond} GROUP BY k`, o, appId, r.from, r.to, event),
     all(db, `SELECT CAST(strftime('%w', (ts + ?) / 1000, 'unixepoch') AS INTEGER) AS k, COUNT(*) AS events, COUNT(DISTINCT distinct_id) AS users
-             FROM events WHERE app_id = ?${audSQL(aud)} AND ts >= ? AND ts < ? AND ${cond} GROUP BY k`, o, appId, r.from, r.to, event),
+             FROM events WHERE app_id = ?${audSQL(aud, appId)} AND ts >= ? AND ts < ? AND ${cond} GROUP BY k`, o, appId, r.from, r.to, event),
   ]);
   const fill = (rows, n) => {
     const out = Array.from({ length: n }, (_, k) => ({ k, events: 0, users: 0 }));

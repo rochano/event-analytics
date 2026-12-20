@@ -119,13 +119,39 @@ export async function handleIngest(request, env, waitUntil = () => {}) {
 
 class BadRequest extends Error {}
 
-// Small in-memory cache per isolate: repeated dashboard loads reuse results
-// instead of reading the same D1 rows again (D1's free plan counts rows read).
+// Dashboard answers are cached twice: in memory per isolate, and in the api_cache table that every isolate shares
+// (one row read per hit). D1's free plan counts rows read (5M a day) and every miss scans the range's events again,
+// so a dashboard opened often (or served by many isolates) must not recompute each time. Seconds per route; live
+// stays in memory only.
 const cache = new Map();
-const TTL = {
-  overview: 60, trend: 60, breakdown: 60, events: 300, funnel: 120, retention: 600,
-  live: 3, seo: 120, vitals: 300, insights: 300, sources: 120, hours: 120,
+export const TTL = {
+  overview: 300, trend: 300, breakdown: 300, events: 600, funnel: 300, retention: 3600,
+  live: 3, seo: 600, vitals: 900, insights: 1800, sources: 600, hours: 600,
 };
+const SHARED_MIN_TTL = 60;
+
+// For tests: forget the in-memory cache, like a fresh isolate.
+export function resetMemoryCache() {
+  cache.clear();
+}
+
+// meter wraps a D1 binding and adds up the rows each query read (D1 reports it in meta.rows_read), so each answer
+// can say what it cost in the X-Rows-Read header.
+function meter(d) {
+  const m = { rows: 0 };
+  const wrap = (st) => ({
+    bind: (...a) => wrap(st.bind(...a)),
+    all: async () => {
+      const res = await st.all();
+      m.rows += Number(res?.meta?.rows_read) || 0;
+      return res;
+    },
+    first: (...a) => st.first(...a),
+    run: (...a) => st.run(...a),
+  });
+  m.db = { prepare: (sql) => wrap(d.prepare(sql)), batch: (x) => d.batch(x) };
+  return m;
+}
 
 function intParam(q, name, def, lo, hi, msg) {
   const s = q.get(name);
@@ -170,23 +196,41 @@ export async function handleApi(request, env, now = Date.now(), waitUntil = (p) 
   q.delete("key");
   q.sort();
   const ck = `${proj.appId}|${route}?${q}`;
+  const hdr = (x, extra = {}) => ({ "Content-Type": "application/json", "X-Cache": x, ...extra });
   const hit = cache.get(ck);
-  if (hit && hit.exp > now) return new Response(hit.body, { headers: { "Content-Type": "application/json", "X-Cache": "hit" } });
+  if (hit && hit.exp > now) return new Response(hit.body, { headers: hdr("hit") });
 
+  const shared = TTL[route] >= SHARED_MIN_TTL;
   let data;
+  let m;
   try {
     const d = db(env);
     await ensureSchema(d);
-    data = await compute(route, url.searchParams, d, proj.appId, off, now);
+    if (shared) {
+      const row = await d.prepare("SELECT body, exp FROM api_cache WHERE k = ?").bind(ck).first().catch(() => null);
+      if (row && row.exp > now) {
+        cache.set(ck, { body: row.body, exp: Math.min(row.exp, now + TTL[route] * 1000) });
+        return new Response(row.body, { headers: hdr("shared") });
+      }
+    }
+    m = meter(d);
+    data = await compute(route, url.searchParams, m.db, proj.appId, off, now);
   } catch (e) {
     if (e instanceof BadRequest) return json(400, { error: e.message });
     console.error("query failed", route, e && e.message);
     return json(e.status || 500, { error: e.status ? e.message : "query failed" });
   }
   const body = JSON.stringify({ data, computed_at: new Date(now).toISOString() });
+  const exp = now + TTL[route] * 1000;
   if (cache.size > 2000) cache.clear();
-  cache.set(ck, { body, exp: now + TTL[route] * 1000 });
-  return new Response(body, { headers: { "Content-Type": "application/json", "X-Cache": "miss" } });
+  cache.set(ck, { body, exp });
+  if (shared) {
+    const d = env.DB;
+    const save = d.prepare("INSERT OR REPLACE INTO api_cache (k, body, exp) VALUES (?, ?, ?)").bind(ck, body, exp).run()
+      .then(() => (Math.random() < 0.02 ? d.prepare("DELETE FROM api_cache WHERE exp < ?").bind(now - 86_400_000).run() : null));
+    waitUntil(save.catch((e) => console.error("cache save failed", e && e.message)));
+  }
+  return new Response(body, { headers: hdr("miss", { "X-Rows-Read": String(m.rows) }) });
 }
 
 async function compute(route, q, d, appId, off, now) {
@@ -302,7 +346,7 @@ async function handleCron(request, env, now) {
       try {
         const link = await job.run();
         error = link?.error || "";
-        if (job.name.startsWith("google")) clearCache(link?.app_id);
+        if (job.name.startsWith("google")) await clearCache(link?.app_id, env.DB);
       } catch (e) {
         error = (e && e.message) || "sync failed";
       }
@@ -329,7 +373,7 @@ async function handleGoogle(request, env, route, proj, off, now, waitUntil) {
       if (request.method !== "POST") return json(405, { error: "use POST" });
       let after = link;
       if (canSync && google.due(link, now, google.MANUAL_EVERY_MS)) after = await google.syncProject(env, proj.appId, now);
-      clearCache(proj.appId);
+      await clearCache(proj.appId, d);
       return json(200, { data: google.statusOf(env, after, now) });
     }
     const q = new URL(request.url).searchParams;
@@ -453,8 +497,10 @@ async function socialCallback(request, env, provider, now) {
   }
 }
 
-function clearCache(appId) {
+function clearCache(appId, d) {
   for (const k of cache.keys()) if (k.startsWith(appId + "|")) cache.delete(k);
+  // "}" sorts right after "|", so this range holds every shared key of the project.
+  if (d) return d.prepare("DELETE FROM api_cache WHERE k >= ? AND k < ?").bind(appId + "|", appId + "}").run().catch(() => {});
 }
 
 // ---- Admin: list, add and edit projects (needs the ADMIN_KEY secret) -----------
@@ -531,14 +577,14 @@ async function handleAdmin(request, env, sub, now = Date.now()) {
       if (google.serviceAccount(env) && !google.serviceAccount(env).error && (link.gsc_site || link.ga4_property)) {
         link = await google.syncProject(env, appId, now);
       }
-      clearCache(appId);
+      await clearCache(appId, env.DB);
       return json(200, { data: { app_id: appId, ...google.statusOf(env, link, now) } });
     }
     if (mg && mg[2] && request.method === "POST") {
       const appId = Number(mg[1]);
       const link = await google.syncProject(env, appId, now);
       if (!link) throw new AdminError(404, "โปรเจกต์นี้ยังไม่ได้เชื่อม Google");
-      clearCache(appId);
+      await clearCache(appId, env.DB);
       return json(200, { data: { app_id: appId, ...google.statusOf(env, link, now) } });
     }
     // For an outside scheduler (e.g. a GitHub Actions cron): sync what is due.

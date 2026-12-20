@@ -879,7 +879,11 @@
     if (state.tab === "social") loadSocial();
     if (state.tab === "funnel") loadFunnel();
     if (state.tab === "retention") loadRetention();
-    if (state.tab === "live") { loadLive(); state.liveTimer = setInterval(loadLive, 5000); }
+    if (state.tab === "live") {
+      loadLive();
+      // Poll only while the page is on screen: a forgotten background tab should not keep reading the database.
+      state.liveTimer = setInterval(function () { if (!document.hidden) loadLive(); }, 5000);
+    }
     if (state.tab === "setup") loadSetup();
   }
 
