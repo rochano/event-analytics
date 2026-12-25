@@ -126,7 +126,7 @@ class BadRequest extends Error {}
 const cache = new Map();
 export const TTL = {
   overview: 300, trend: 300, breakdown: 300, events: 600, funnel: 300, retention: 3600,
-  live: 3, seo: 600, vitals: 900, insights: 1800, sources: 600, hours: 600,
+  live: 3, seo: 600, vitals: 900, insights: 1800, sources: 600, hours: 600, shop: 600,
 };
 const SHARED_MIN_TTL = 60;
 
@@ -286,6 +286,8 @@ async function compute(route, q, d, appId, off, now) {
     }
     case "hours":
       return store.hours(d, appId, daysRange(now, days(), off), q.get("event") || "", off, aud, q.get("touched") === "1");
+    case "shop":
+      return store.shopEffect(d, appId, daysRange(now, days(), off), off, aud);
     case "vitals":
       return store.vitals(d, appId, daysRange(now, days(), off), aud);
     case "insights": {
