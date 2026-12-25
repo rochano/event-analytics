@@ -50,6 +50,7 @@
   function loadOverview() {
     var d = state.days;
     loadSources();
+    loadShop();
     api("overview?days=" + d).then(function (o) {
       var c = o.current, p = o.previous;
       $("#active").textContent = fmt(o.active_now);
@@ -157,6 +158,31 @@
       var wd = ["อา", "จ", "อ", "พ", "พฤ", "ศ", "ส"];
       var w = h.weekdays.slice(1).concat(h.weekdays.slice(0, 1)); // Monday first
       $("#weekdays").innerHTML = columns(w, function (x) { return wd[x.k]; });
+    }).catch(noop);
+  }
+
+  // Products shown inside the game: at each place, the moments with a product next to the same moments without one,
+  // and what the player did next. Hidden for sites that never show products.
+  function loadShop() {
+    api("shop?days=" + state.days).then(function (rows) {
+      rows = (rows || []).filter(function (r) { return r.views || r.with.moments; });
+      $("#shop-card").classList.toggle("hidden", !rows.length);
+      if (!rows.length) return;
+      var name = { result: "หน้าผลเกม", puzzle: "หลังโจทย์ประจำวัน", live: "ดูห้องสด", player: "หน้าผู้เล่น" };
+      var pct = function (a, b) { return b ? Math.round(a / b * 100) + "%" : "–"; };
+      var pair = function (g, k) { return '<td class="num">' + pct(g.with[k], g.with.moments) + ' <span class="muted">/ ' + pct(g.without[k], g.without.moments) + "</span></td>"; };
+      $("#shop-table").innerHTML = '<tr><th>ที่วางสินค้า</th><th class="num">ช่วง (มี / ไม่มี)</th><th class="num">เล่นต่อ</th><th class="num">ออกเลย</th>' +
+        '<th class="num">กลับมาวันอื่น</th><th class="num">คนเห็น</th><th class="num">กดดู</th><th class="num">ปิด ✕</th><th class="num">ตรงใจ / ไม่ใช่ตอนนี้</th><th class="num">อยู่ต่อหลังเห็น (กลาง)</th></tr>' +
+        rows.map(function (r) {
+          return "<tr><td>" + esc(name[r.place] || r.place) + '</td><td class="num">' + fmt(r.with.moments) + ' <span class="muted">/ ' + fmt(r.without.moments) + "</span></td>" +
+            pair(r, "play_on") + pair(r, "left") + pair(r, "back") +
+            '<td class="num">' + fmt(r.viewers) + '</td><td class="num">' + fmt(r.clickers) + " (" + pct(r.clickers, r.viewers) + ')</td><td class="num">' + fmt(r.closes) +
+            '</td><td class="num">' + fmt(r.feel_up) + " / " + fmt(r.feel_down) + '</td><td class="num">' + (r.after_measured ? mins(r.after_median_secs) : '<span class="muted">ยังวัดไม่ได้</span>') + "</td></tr>";
+        }).join("");
+      var small = rows.some(function (r) { return r.with.moments < 30 || r.without.moments < 30; });
+      $("#shop-note").textContent = "ช่วง = จบเกม / แก้โจทย์ได้ / เปิดดูห้องสด ตัวเลขซ้าย = มีสินค้าขึ้น ขวา = ไม่มี · เล่นต่อ = เริ่มเกม โจทย์ หรือดูห้องสดภายใน 30 นาที · " +
+        "ออกเลย = ไม่ทำอะไรในเกมต่อภายใน 30 นาที (กดดูสินค้านับว่าทำ) · ตรงใจ / ไม่ใช่ตอนนี้ = ปุ่มเล็กใต้สินค้า" +
+        (small ? " · ยังมีช่วงไม่ถึง 30 ครั้ง ตัวเลขยังแกว่งมาก อย่าเพิ่งสรุป" : "");
     }).catch(noop);
   }
 

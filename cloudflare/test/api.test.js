@@ -252,3 +252,40 @@ test("sources: channel, touched, played, time; hours by local hour", async () =>
   const fs = (await get(e, "breakdown?dim=first_src&days=7&aud=all")).data;
   assert.ok(fs.some((r) => r.value === "google/organic"));
 });
+
+test("shop: moments with and without a product, what players did next, feelings", async () => {
+  const e = env();
+  const now = Date.now();
+  const t = (s) => iso(now - 3 * 86400_000 + s * 1000);
+  const ev = (event, id, s, props = {}) => ({ event, distinct_id: id, session_id: "s_" + id, timestamp: t(s), properties: { $user_agent: UA_MOBILE, player_type: "human", ...props } });
+  const batch = [
+    // a: game ends, product shown (old event, no where = result card), plays again, answers "up", comes back 2 days later
+    ev("game_end", "a", 0), ev("shop_view", "a", 3, { item: "x" }), ev("shop_feel", "a", 9, { v: "up", where: "result" }),
+    ev("game_start", "a", 60), ev("visit_time", "a", 400, { active: 300, after_shop: 240, where: "result" }),
+    ev("puzzle_start", "a", 2 * 86400),
+    // b: game ends, product shown, taps "down" (card closes), then nothing: left
+    ev("game_end", "b", 0), ev("shop_view", "b", 2, { where: "result" }), ev("shop_feel", "b", 8, { v: "down", where: "result" }),
+    // c: game ends, no product (English), plays again
+    ev("game_end", "c", 0), ev("game_start", "c", 30),
+    // d: puzzle solved, product shown, clicks it
+    ev("puzzle_solved", "d", 0), ev("shop_view", "d", 1, { where: "puzzle" }), ev("shop_click", "d", 20, { where: "puzzle" }),
+    // f: watches Live, pin shown then closed
+    ev("live_watch", "f", 0), ev("shop_view", "f", 5, { where: "live", spot: "pin" }), ev("shop_pin_close", "f", 40, { where: "live" }),
+    // the owner is never counted
+    ev("game_end", "o", 0, { player_type: "owner" }), ev("shop_view", "o", 2, { player_type: "owner" }),
+  ];
+  assert.equal((await post(e, { api_key: "pk_test", sent_at: iso(Date.now()), batch })).status, 204);
+  const { data, status } = { ...(await get(e, "shop?days=7")) };
+  assert.equal(status, 200);
+  const by = Object.fromEntries(data.map((r) => [r.place, r]));
+  assert.deepEqual(by.result.with, { moments: 2, play_on: 1, left: 1, back: 1 });
+  assert.deepEqual(by.result.without, { moments: 1, play_on: 1, left: 0, back: 0 });
+  assert.equal(by.result.viewers, 2);
+  assert.equal(by.result.feel_up, 1);
+  assert.equal(by.result.feel_down, 1);
+  assert.equal(by.result.after_median_secs, 240);
+  assert.equal(by.puzzle.with.moments, 1);
+  assert.equal(by.puzzle.clickers, 1);
+  assert.equal(by.live.closes, 1);
+  assert.equal(by.live.with.left, 1); // closing the pin and nothing else = left
+});

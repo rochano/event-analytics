@@ -367,3 +367,74 @@ export async function hours(db, appId, r, event, off, aud = "all", touched = fal
   };
   return { hours: fill(h, 24), weekdays: fill(wd, 7) };
 }
+
+// shopEffect: do products shown inside a game change how players feel and act?
+// Each "moment" where a product can appear (a game just ended, the daily puzzle was solved, a Live game was
+// opened) is split into "with a product" (a shop_view at that place within 20 s) and "without" (the same moment
+// with no product: other language, shop turned off, nothing to show). For both, what the player did next:
+// played on (another game / puzzle / Live within 30 min), left (nothing in the game within 30 min; a product tap
+// counts as doing something, a ✕ or feeling tap does not) and came back on a
+// later day. Plus, per place: views, people, clicks, closes (✕), the one-tap feeling answers (shop_feel v=up|down)
+// and the active seconds players spent after their first product (visit_time.after_shop).
+// One range scan of the events that matter; small sites only (visitors' timelines are walked in memory).
+export const SHOP_PLACES = { result: "game_end", puzzle: "puzzle_solved", live: "live_watch" };
+const PLAY_ON = ["game_start", "puzzle_start", "live_watch", "road_lesson", "ghost_start", "online_room", "mine_start"];
+const QUIET = ["$web_vitals", "$pageleave", "$pageview", "visit_time", "slow_tap", "shop_view", "shop_feed_view", "shop_feel", "shop_close", "shop_pin_close", "audio_stall", "audio_back"];
+const NEAR_MS = 20_000, NEXT_MS = 30 * 60_000;
+
+export async function shopEffect(db, appId, r, off, aud = "all") {
+  const rows = await all(db,
+    `SELECT distinct_id AS d, ts, event AS e, COALESCE(json_extract(props, '$.where'), '') AS w,
+            COALESCE(json_extract(props, '$.v'), '') AS v, COALESCE(json_extract(props, '$.after_shop'), 0) AS a
+     FROM events WHERE app_id = ?${audSQL(aud, appId)} AND ts >= ? AND ts < ? AND event NOT IN ('$web_vitals', '$pageleave', 'slow_tap')
+     ORDER BY distinct_id, ts LIMIT 200000`, appId, r.from, r.to);
+  const o = offMs(off);
+  const day = (ts) => Math.floor((ts + o) / DAY);
+  const place = (x) => x.w || "result"; // the result card's events carried no where before it was added
+  const out = {};
+  const row = (p) => out[p] || (out[p] = {
+    place: p, views: 0, viewers: new Set(), clickers: new Set(), closes: 0, feel_up: 0, feel_down: 0, after: new Map(),
+    with: { moments: 0, play_on: 0, left: 0, back: 0 }, without: { moments: 0, play_on: 0, left: 0, back: 0 },
+  });
+  for (const p of Object.keys(SHOP_PLACES)) row(p);
+  let i = 0;
+  while (i < rows.length) {
+    let j = i;
+    while (j < rows.length && rows[j].d === rows[i].d) j++;
+    const tl = rows.slice(i, j), id = rows[i].d, lastDay = day(tl[tl.length - 1].ts);
+    for (const x of tl) {
+      if (x.e === "shop_view") { const R = row(place(x)); R.views++; R.viewers.add(id); }
+      else if (x.e === "shop_click") row(place(x)).clickers.add(id);
+      else if (x.e === "shop_pin_close" || x.e === "shop_close") row(place(x)).closes++;
+      else if (x.e === "shop_feel") { const R = row(place(x)); if (x.v === "up") R.feel_up++; else if (x.v === "down") R.feel_down++; }
+      else if (x.e === "visit_time" && Number(x.a) > 0) { const R = row(place(x)); R.after.set(id, (R.after.get(id) || 0) + Number(x.a)); }
+    }
+    for (const [p, anchor] of Object.entries(SHOP_PLACES)) {
+      for (let k = 0; k < tl.length; k++) {
+        const m = tl[k];
+        if (m.e !== anchor) continue;
+        let shown = false, play = false, busy = false;
+        for (let n = k + 1; n < tl.length && tl[n].ts - m.ts < NEXT_MS; n++) {
+          const x = tl[n];
+          if (x.e === "shop_view" && place(x) === p && x.ts - m.ts <= NEAR_MS) shown = true;
+          if (PLAY_ON.includes(x.e)) play = true;
+          if (!QUIET.includes(x.e)) busy = true;
+        }
+        const g = shown ? out[p].with : out[p].without;
+        g.moments++;
+        if (play) g.play_on++;
+        if (!busy) g.left++;
+        if (lastDay > day(m.ts)) g.back++;
+      }
+    }
+    i = j;
+  }
+  return Object.values(out).map((R) => {
+    const secs = [...R.after.values()];
+    return {
+      place: R.place, views: R.views, viewers: R.viewers.size, clickers: R.clickers.size, closes: R.closes,
+      feel_up: R.feel_up, feel_down: R.feel_down, with: R.with, without: R.without,
+      after_median_secs: secs.length ? quantile(secs, 0.5) : null, after_measured: secs.length,
+    };
+  });
+}
