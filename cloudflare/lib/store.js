@@ -438,3 +438,60 @@ export async function shopEffect(db, appId, r, off, aud = "all") {
     };
   });
 }
+
+// forYou: the game's "For you" test (chess-src core/for-you.ts). Each device is put at random in group p (the game
+// orders Live rows, the menu stage and the result-card tile by what that person opens and stays with) or c (the old
+// order), and every event carries fy=p|c. Per group: people, days they played, active minutes and finished games per
+// played day, share of people who came back on another day, and per slot (rows / stage / promo) how often a showing
+// was opened (feed_show -> feed_open) and how long an opened game was watched (feed_watch, liked = 45 s+ or to the end).
+// A person keeps the group of their last event. One range scan; small sites only.
+export const FY_SLOTS = ["rows", "stage", "promo"];
+export async function forYou(db, appId, r, off, aud = "all") {
+  const rows = await all(db,
+    `SELECT distinct_id AS d, ts, event AS e, json_extract(props, '$.fy') AS fy, COALESCE(json_extract(props, '$.slot'), '') AS sl,
+            COALESCE(json_extract(props, '$.secs'), 0) AS secs, COALESCE(json_extract(props, '$.done'), 0) AS done,
+            COALESCE(json_extract(props, '$.active'), 0) AS act
+     FROM events WHERE app_id = ?${audSQL(aud, appId)} AND ts >= ? AND ts < ? AND json_extract(props, '$.fy') IN ('p', 'c')
+       AND event IN ('feed_show', 'feed_open', 'feed_watch', 'game_end', 'visit_time', 'game_start', 'puzzle_start', 'live_watch', 'return_visit')
+     ORDER BY distinct_id, ts LIMIT 200000`, appId, r.from, r.to);
+  const o = offMs(off), day = (ts) => Math.floor((ts + o) / DAY);
+  const people = new Map();
+  for (const x of rows) {
+    let P = people.get(x.d);
+    if (!P) people.set(x.d, P = { fy: x.fy, days: new Set(), active: 0, games: 0, slots: {} });
+    P.fy = x.fy; P.days.add(day(x.ts));
+    if (x.e === "visit_time") P.active += Number(x.act) || 0;
+    else if (x.e === "game_end") P.games++;
+    else if (x.e.startsWith("feed_") && FY_SLOTS.includes(x.sl)) {
+      const S = P.slots[x.sl] || (P.slots[x.sl] = { shows: 0, opens: 0, watches: [], liked: 0 });
+      if (x.e === "feed_show") S.shows++;
+      else if (x.e === "feed_open") S.opens++;
+      else { S.watches.push(Number(x.secs) || 0); if (Number(x.done) || Number(x.secs) >= 45) S.liked++; }
+    }
+  }
+  const out = {};
+  for (const arm of ["p", "c"]) out[arm] = { arm, people: 0, play_days: 0, active_secs: 0, games: 0, back: 0, slots: {} };
+  for (const P of people.values()) {
+    const A = out[P.fy];
+    A.people++; A.play_days += P.days.size; A.active_secs += P.active; A.games += P.games;
+    if (P.days.size > 1) A.back++;
+    for (const [sl, S] of Object.entries(P.slots)) {
+      const T = A.slots[sl] || (A.slots[sl] = { shows: 0, opens: 0, openers: 0, watched: 0, liked: 0, secs: [] });
+      T.shows += S.shows; T.opens += S.opens; if (S.opens) T.openers++;
+      T.watched += S.watches.length; T.liked += S.liked; T.secs.push(...S.watches);
+    }
+  }
+  return ["p", "c"].map((arm) => {
+    const A = out[arm];
+    const slots = FY_SLOTS.map((sl) => {
+      const T = A.slots[sl] || { shows: 0, opens: 0, openers: 0, watched: 0, liked: 0, secs: [] };
+      return { slot: sl, shows: T.shows, opens: T.opens, openers: T.openers, watched: T.watched, liked: T.liked, median_secs: T.secs.length ? quantile(T.secs, 0.5) : null };
+    });
+    return {
+      arm, people: A.people, play_days: A.play_days, back: A.back, games: A.games,
+      active_min_per_day: A.play_days ? Math.round(A.active_secs / A.play_days / 6) / 10 : null,
+      games_per_day: A.play_days ? Math.round(A.games / A.play_days * 10) / 10 : null,
+      slots,
+    };
+  });
+}

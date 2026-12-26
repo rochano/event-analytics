@@ -289,3 +289,35 @@ test("shop: moments with and without a product, what players did next, feelings"
   assert.equal(by.live.closes, 1);
   assert.equal(by.live.with.left, 1); // closing the pin and nothing else = left
 });
+
+test("foryou: personal vs control group, openings per showing, watching, coming back", async () => {
+  const e = env();
+  const now = Date.now();
+  const t = (s) => iso(now - 3 * 86400_000 + s * 1000);
+  const ev = (event, id, s, props = {}) => ({ event, distinct_id: id, session_id: "s_" + id, timestamp: t(s), properties: { $user_agent: UA_MOBILE, player_type: "human", ...props } });
+  const batch = [
+    // a (personal): Live rows shown, a row opened, watched 60 s, a game finished, 10 active minutes, back the next day
+    ev("feed_show", "a", 0, { fy: "p", slot: "rows" }), ev("feed_open", "a", 5, { fy: "p", slot: "rows" }),
+    ev("feed_watch", "a", 65, { fy: "p", slot: "rows", secs: 60, done: 0 }), ev("game_end", "a", 400, { fy: "p" }),
+    ev("visit_time", "a", 600, { fy: "p", active: 600 }), ev("game_start", "a", 86400 + 10, { fy: "p" }),
+    // b (personal): rows shown twice, nothing opened
+    ev("feed_show", "b", 0, { fy: "p", slot: "rows" }), ev("feed_show", "b", 60, { fy: "p", slot: "rows" }),
+    // c (control): stage shown, opened, watched 10 s
+    ev("feed_show", "c", 0, { fy: "c", slot: "stage" }), ev("feed_open", "c", 3, { fy: "c", slot: "stage" }),
+    ev("feed_watch", "c", 13, { fy: "c", slot: "stage", secs: 10, done: 0 }),
+    // events from before the test (no fy) are left out
+    ev("game_end", "z", 0),
+  ];
+  assert.equal((await post(e, { api_key: "pk_test", sent_at: iso(Date.now()), batch })).status, 204);
+  const { data, status } = { ...(await get(e, "foryou?days=7")) };
+  assert.equal(status, 200);
+  const by = Object.fromEntries(data.map((r) => [r.arm, r]));
+  assert.equal(by.p.people, 2);
+  assert.equal(by.p.back, 1);
+  assert.equal(by.p.games, 1);
+  const rows = by.p.slots.find((x) => x.slot === "rows");
+  assert.deepEqual([rows.shows, rows.opens, rows.openers, rows.watched, rows.liked, rows.median_secs], [3, 1, 1, 1, 1, 60]);
+  assert.equal(by.c.people, 1);
+  const stage = by.c.slots.find((x) => x.slot === "stage");
+  assert.deepEqual([stage.shows, stage.opens, stage.liked], [1, 1, 0]);
+});
