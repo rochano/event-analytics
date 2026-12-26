@@ -52,6 +52,7 @@
     loadSources();
     loadShop();
     loadForYou();
+    loadNotebook();
     api("overview?days=" + d).then(function (o) {
       var c = o.current, p = o.previous;
       $("#active").textContent = fmt(o.active_now);
@@ -215,6 +216,30 @@
       var small = (P.people < 30 || C.people < 30);
       $("#fy-note").textContent = "กดเปิด = เปิดดูต่อครั้งที่ขึ้นให้เห็น · ดูนาน = ดูเกมที่เปิด 45 วินาทีขึ้นไปหรือจนจบ (ตัวเลขเทา = เวลาดูกลาง) · " +
         "นาทีที่เล่นจริง = มีการแตะในเกมภายใน 30 วินาที" + (small ? " · ยังมีคนไม่ถึง 30 คนต่อกลุ่ม ตัวเลขยังแกว่งมาก อย่าเพิ่งสรุป" : "");
+    }).catch(noop);
+  }
+
+  // The game's weekly thinking notebook: people who got a card (group s) next to people whose week was just as full
+  // but who never see one (group c), over the 7 days after.
+  function loadNotebook() {
+    api("notebook?days=" + state.days).then(function (d) {
+      var rows = (d && d.arms) || [], by = {}; rows.forEach(function (r) { by[r.arm] = r; });
+      var on = rows.some(function (r) { return r.people; });
+      $("#nb-card").classList.toggle("hidden", !on);
+      if (!on) return;
+      var S = by.s, C = by.c, pct = function (a, b) { return b ? Math.round(a / b * 100) + "%" : "–"; };
+      var num = function (x) { return x == null ? "–" : String(x); };
+      var line = function (label, f, onlyS) { return "<tr><td>" + label + '</td><td class="num">' + f(S) + '</td><td class="num">' + (onlyS ? '<span class="muted">–</span>' : f(C)) + "</td></tr>"; };
+      $("#nb-table").innerHTML = '<tr><th></th><th class="num">เห็นสมุด</th><th class="num">ไม่เห็น</th></tr>' +
+        line("คนที่มีสัปดาห์ครบพอทำการ์ด", function (r) { return fmt(r.people); }) +
+        line("เปิดดูการ์ด", function (r) { return pct(r.opened, r.people) + ' <span class="muted">(' + fmt(r.opened) + ")</span>"; }, true) +
+        line("แชร์หรือบันทึกรูป", function (r) { return pct(r.sharers, r.people) + ' <span class="muted">(' + fmt(r.shares) + " ครั้ง)</span>"; }, true) +
+        line("กลับมาอีกวันภายใน 7 วัน", function (r) { return pct(r.back7, r.people) + ' <span class="muted">(' + fmt(r.back7) + ")</span>"; }) +
+        line("เกมที่เล่นจบใน 7 วัน ต่อคน", function (r) { return num(r.games7_per_person); }) +
+        line("นาทีที่เล่นจริงใน 7 วัน ต่อคน", function (r) { return num(r.active7_min_per_person); });
+      var small = (S.people < 30 || C.people < 30);
+      $("#nb-note").textContent = "คนใหม่ที่เข้ามาจากลิงก์แชร์สมุด: " + fmt(d.arrivals || 0) + " คน · การ์ดพร้อม = สัปดาห์ก่อนมีเกมกับโจทย์รวมกัน 3 ขึ้นไป" +
+        (small ? " · ยังมีคนไม่ถึง 30 คนต่อกลุ่ม ตัวเลขยังแกว่งมาก อย่าเพิ่งสรุป" : "");
     }).catch(noop);
   }
 

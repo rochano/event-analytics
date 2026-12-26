@@ -439,6 +439,57 @@ export async function shopEffect(db, appId, r, off, aud = "all") {
   });
 }
 
+// notebook: the game's weekly "thinking notebook" test (chess-src core/notebook.ts). Each device is put at random in
+// group s (sees the card) or c (never does); every event carries nb=s|c, and both groups send notebook_ready when a week
+// has enough in it for a card. Per group, for the people who got a notebook_ready: how many opened the card, shared it,
+// and in the 7 days after their first notebook_ready, how many came back on a later day, finished games and active
+// minutes. Plus arrivals: people who came in through a shared notebook link (utm_campaign=notebook). Small sites only.
+export async function notebook(db, appId, r, off, aud = "all") {
+  const rows = await all(db,
+    `SELECT distinct_id AS d, ts, event AS e, json_extract(props, '$.nb') AS nb, COALESCE(json_extract(props, '$.active'), 0) AS act
+     FROM events WHERE app_id = ?${audSQL(aud, appId)} AND ts >= ? AND ts < ? AND json_extract(props, '$.nb') IN ('s', 'c')
+     ORDER BY distinct_id, ts LIMIT 200000`, appId, r.from, r.to);
+  const o = offMs(off), day = (ts) => Math.floor((ts + o) / DAY);
+  const people = new Map();
+  for (const x of rows) {
+    let P = people.get(x.d);
+    if (!P) people.set(x.d, P = { nb: x.nb, ready: 0, opened: 0, shares: 0, days: new Set(), games: 0, active: 0 });
+    P.nb = x.nb;
+    if (x.e === "notebook_ready" && !P.ready) { P.ready = x.ts; continue; }
+    if (x.e === "notebook_open") P.opened++;
+    if (x.e === "notebook_share") P.shares++;
+    if (!P.ready || x.ts <= P.ready) continue;
+    const d0 = day(P.ready), d = day(x.ts);
+    if (d - d0 > 7) continue;
+    if (d > d0) P.days.add(d);
+    if (x.e === "game_end") P.games++;
+    else if (x.e === "visit_time") P.active += Number(x.act) || 0;
+  }
+  const out = {};
+  for (const arm of ["s", "c"]) out[arm] = { arm, people: 0, opened: 0, sharers: 0, shares: 0, back7: 0, games7: 0, active7_secs: 0 };
+  for (const P of people.values()) {
+    if (!P.ready) continue;
+    const A = out[P.nb];
+    A.people++; if (P.opened) A.opened++; if (P.shares) A.sharers++; A.shares += P.shares;
+    if (P.days.size) A.back7++;
+    A.games7 += P.games; A.active7_secs += P.active;
+  }
+  const came = await all(db,
+    `SELECT COUNT(DISTINCT distinct_id) AS n FROM events WHERE app_id = ?${audSQL(aud, appId)} AND ts >= ? AND ts < ? AND utm_campaign = 'notebook'`,
+    appId, r.from, r.to);
+  return {
+    arms: ["s", "c"].map((arm) => {
+      const A = out[arm];
+      return {
+        arm, people: A.people, opened: A.opened, sharers: A.sharers, shares: A.shares, back7: A.back7,
+        games7_per_person: A.people ? Math.round(A.games7 / A.people * 10) / 10 : null,
+        active7_min_per_person: A.people ? Math.round(A.active7_secs / A.people / 6) / 10 : null,
+      };
+    }),
+    arrivals: Number(came[0]?.n) || 0,
+  };
+}
+
 // forYou: the game's "For you" test (chess-src core/for-you.ts). Each device is put at random in group p (the game
 // orders Live rows, the menu stage and the result-card tile by what that person opens and stays with) or c (the old
 // order), and every event carries fy=p|c. Per group: people, days they played, active minutes and finished games per
