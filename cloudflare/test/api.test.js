@@ -321,3 +321,32 @@ test("foryou: personal vs control group, openings per showing, watching, coming 
   const stage = by.c.slots.find((x) => x.slot === "stage");
   assert.deepEqual([stage.shows, stage.opens, stage.liked], [1, 1, 0]);
 });
+
+test("notebook: card group vs no-card group, opened, shared, coming back within 7 days, arrivals from shared links", async () => {
+  const e = env();
+  const now = Date.now();
+  const t = (s) => iso(now - 6.5 * 86400_000 + s * 1000);
+  const ev = (event, id, s, props = {}, extra = {}) => ({ event, distinct_id: id, session_id: "s_" + id, timestamp: t(s), properties: { $user_agent: UA_MOBILE, player_type: "human", ...props }, ...extra });
+  const batch = [
+    // a (sees it): card ready, opened, shared, back two days later with a finished game and 5 active minutes
+    ev("notebook_ready", "a", 0, { nb: "s" }), ev("notebook_open", "a", 10, { nb: "s" }), ev("notebook_share", "a", 30, { nb: "s", how: "share" }),
+    ev("game_end", "a", 2 * 86400, { nb: "s" }), ev("visit_time", "a", 2 * 86400 + 60, { nb: "s", active: 300 }),
+    // a friend opening the shared link
+    ev("pageview", "f", 3 * 86400, { nb: "c", $current_url: "https://game.example.com/chess/?utm_source=card&utm_medium=share&utm_campaign=notebook" }),
+    // b (sees it): ready, never opened, never back
+    ev("notebook_ready", "b", 0, { nb: "s" }),
+    // c (no card): ready, back the next day
+    ev("notebook_ready", "c", 0, { nb: "c" }), ev("game_start", "c", 86400 + 5, { nb: "c" }), ev("game_end", "c", 86400 + 400, { nb: "c" }),
+    // d: events but no week full enough: not counted
+    ev("game_end", "d", 0, { nb: "c" }),
+  ];
+  assert.equal((await post(e, { api_key: "pk_test", sent_at: iso(Date.now()), batch })).status, 204);
+  const { data, status } = { ...(await get(e, "notebook?days=30")) };
+  assert.equal(status, 200);
+  const by = Object.fromEntries(data.arms.map((r) => [r.arm, r]));
+  assert.deepEqual([by.s.people, by.s.opened, by.s.sharers, by.s.shares, by.s.back7], [2, 1, 1, 1, 1]);
+  assert.equal(by.s.games7_per_person, 0.5);
+  assert.equal(by.s.active7_min_per_person, 2.5);
+  assert.deepEqual([by.c.people, by.c.opened, by.c.back7, by.c.games7_per_person], [1, 0, 1, 1]);
+  assert.equal(data.arrivals, 1);
+});
