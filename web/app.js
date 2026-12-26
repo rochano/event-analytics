@@ -51,6 +51,7 @@
     var d = state.days;
     loadSources();
     loadShop();
+    loadForYou();
     api("overview?days=" + d).then(function (o) {
       var c = o.current, p = o.previous;
       $("#active").textContent = fmt(o.active_now);
@@ -183,6 +184,37 @@
       $("#shop-note").textContent = "ช่วง = จบเกม / แก้โจทย์ได้ / เปิดดูห้องสด ตัวเลขซ้าย = มีสินค้าขึ้น ขวา = ไม่มี · เล่นต่อ = เริ่มเกม โจทย์ หรือดูห้องสดภายใน 30 นาที · " +
         "ออกเลย = ไม่ทำอะไรในเกมต่อภายใน 30 นาที (กดดูสินค้านับว่าทำ) · ตรงใจ / ไม่ใช่ตอนนี้ = ปุ่มเล็กใต้สินค้า" +
         (small ? " · ยังมีช่วงไม่ถึง 30 ครั้ง ตัวเลขยังแกว่งมาก อย่าเพิ่งสรุป" : "");
+    }).catch(noop);
+  }
+
+  // The game's "For you" test: the group whose feed is ordered by taste next to the group with the old order.
+  function loadForYou() {
+    api("foryou?days=" + state.days).then(function (rows) {
+      rows = rows || [];
+      var by = {}; rows.forEach(function (r) { by[r.arm] = r; });
+      var on = rows.some(function (r) { return r.people; });
+      $("#fy-card").classList.toggle("hidden", !on);
+      if (!on) return;
+      var P = by.p, C = by.c, pct = function (a, b) { return b ? Math.round(a / b * 100) + "%" : "–"; };
+      var num = function (x) { return x == null ? "–" : String(x); };
+      var line = function (label, f) { return "<tr><td>" + label + '</td><td class="num">' + f(P) + '</td><td class="num">' + f(C) + "</td></tr>"; };
+      $("#fy-table").innerHTML = '<tr><th></th><th class="num">คัดให้</th><th class="num">แบบเดิม</th></tr>' +
+        line("คน", function (r) { return fmt(r.people); }) +
+        line("นาทีที่เล่นจริง ต่อวันที่เข้ามา", function (r) { return num(r.active_min_per_day); }) +
+        line("เกมที่เล่นจบ ต่อวันที่เข้ามา", function (r) { return num(r.games_per_day); }) +
+        line("กลับมาอีกวัน", function (r) { return pct(r.back, r.people) + ' <span class="muted">(' + fmt(r.back) + ")</span>"; });
+      var name = { rows: "แถวในห้องสด", stage: "เกมบนเวทีเมนู", promo: "ช่องชวนเล่นหลังจบเกม" };
+      var cell = function (s) { return s ? pct(s.opens, s.shows) + ' <span class="muted">(' + fmt(s.opens) + "/" + fmt(s.shows) + ")</span>" : "–"; };
+      var watch = function (s) { return s && s.watched ? pct(s.liked, s.watched) + (s.median_secs != null ? ' <span class="muted">· ' + mins(s.median_secs) + "</span>" : "") : "–"; };
+      var slot = function (r, k) { return (r.slots || []).filter(function (x) { return x.slot === k; })[0]; };
+      $("#fy-slots").innerHTML = '<tr><th>ช่อง</th><th class="num">กดเปิด คัดให้</th><th class="num">แบบเดิม</th><th class="num">ดูนาน คัดให้</th><th class="num">แบบเดิม</th></tr>' +
+        ["rows", "stage", "promo"].map(function (k) {
+          return "<tr><td>" + name[k] + '</td><td class="num">' + cell(slot(P, k)) + '</td><td class="num">' + cell(slot(C, k)) +
+            '</td><td class="num">' + watch(slot(P, k)) + '</td><td class="num">' + watch(slot(C, k)) + "</td></tr>";
+        }).join("");
+      var small = (P.people < 30 || C.people < 30);
+      $("#fy-note").textContent = "กดเปิด = เปิดดูต่อครั้งที่ขึ้นให้เห็น · ดูนาน = ดูเกมที่เปิด 45 วินาทีขึ้นไปหรือจนจบ (ตัวเลขเทา = เวลาดูกลาง) · " +
+        "นาทีที่เล่นจริง = มีการแตะในเกมภายใน 30 วินาที" + (small ? " · ยังมีคนไม่ถึง 30 คนต่อกลุ่ม ตัวเลขยังแกว่งมาก อย่าเพิ่งสรุป" : "");
     }).catch(noop);
   }
 
