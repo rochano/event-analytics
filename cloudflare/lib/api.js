@@ -130,6 +130,27 @@ export const TTL = {
 };
 const SHARED_MIN_TTL = 60;
 
+// Daily read budget. The longer TTLs above can't stop a busy day (many dashboard loads, many date ranges) from using
+// up D1's 5M rows, and once that happens every read fails until 00:00 UTC. So the rows each computed answer read are
+// added up per UTC day (the day D1 counts), and the more has been spent the older an answer may be reused:
+export const BUDGET = {
+  soft: 2_000_000, // from here an expired answer up to softAge old is served again
+  hard: 3_500_000, // from here any stored answer is served
+  stop: 4_300_000, // from here nothing new is computed (room is left for ingest and the other tabs)
+  softAge: 3_600_000,
+};
+const KEEP_STALE_MS = 2 * 86_400_000;
+export const readsKey = (now) => `reads:${new Date(now).toISOString().slice(0, 10)}`;
+const QUOTA_MSG = "โควตาอ่านฐานข้อมูลของวันนี้ใกล้หมด/หมดแล้ว ข้อมูลจะกลับมาหลัง 07:00 น. (เวลาไทย)";
+
+async function spentToday(d, now) {
+  const row = await d.prepare("SELECT v FROM meta WHERE k = ?").bind(readsKey(now)).first();
+  return Number(row?.v) || 0;
+}
+const addSpent = (d, rows, now) => d.prepare(
+  "INSERT INTO meta (k, v) VALUES (?, ?) ON CONFLICT (k) DO UPDATE SET v = CAST(v AS INTEGER) + CAST(excluded.v AS INTEGER)",
+).bind(readsKey(now), String(rows)).run();
+
 // For tests: forget the in-memory cache, like a fresh isolate.
 export function resetMemoryCache() {
   cache.clear();
@@ -206,20 +227,33 @@ export async function handleApi(request, env, now = Date.now(), waitUntil = (p) 
   try {
     const d = db(env);
     await ensureSchema(d);
+    let old = null;
     if (shared) {
       const row = await d.prepare("SELECT body, exp FROM api_cache WHERE k = ?").bind(ck).first().catch(() => null);
       if (row && row.exp > now) {
         cache.set(ck, { body: row.body, exp: Math.min(row.exp, now + TTL[route] * 1000) });
         return new Response(row.body, { headers: hdr("shared") });
       }
+      old = row;
     }
+    const spent = await spentToday(d, now);
+    if (old) {
+      const age = now - (old.exp - TTL[route] * 1000);
+      if (spent >= BUDGET.hard || (spent >= BUDGET.soft && age < BUDGET.softAge)) {
+        return new Response(old.body, { headers: hdr("stale") });
+      }
+    }
+    if (spent >= BUDGET.stop) return json(503, { error: QUOTA_MSG });
     m = meter(d);
     data = await compute(route, url.searchParams, m.db, proj.appId, off, now);
   } catch (e) {
     if (e instanceof BadRequest) return json(400, { error: e.message });
     console.error("query failed", route, e && e.message);
+    if (/exceeded|quota|daily (row|read)|rows read limit/i.test((e && e.message) || "")) return json(503, { error: QUOTA_MSG });
     return json(e.status || 500, { error: e.status ? e.message : "query failed" });
   }
+  // Count what this answer cost (skipping tiny reads, so live polling doesn't write a row every few seconds).
+  if (m.rows >= 1000) waitUntil(addSpent(env.DB, m.rows, now).catch((e) => console.error("budget save failed", e && e.message)));
   const body = JSON.stringify({ data, computed_at: new Date(now).toISOString() });
   const exp = now + TTL[route] * 1000;
   if (cache.size > 2000) cache.clear();
@@ -227,7 +261,7 @@ export async function handleApi(request, env, now = Date.now(), waitUntil = (p) 
   if (shared) {
     const d = env.DB;
     const save = d.prepare("INSERT OR REPLACE INTO api_cache (k, body, exp) VALUES (?, ?, ?)").bind(ck, body, exp).run()
-      .then(() => (Math.random() < 0.02 ? d.prepare("DELETE FROM api_cache WHERE exp < ?").bind(now - 86_400_000).run() : null));
+      .then(() => (Math.random() < 0.02 ? d.prepare("DELETE FROM api_cache WHERE exp < ?").bind(now - KEEP_STALE_MS).run() : null));
     waitUntil(save.catch((e) => console.error("cache save failed", e && e.message)));
   }
   return new Response(body, { headers: hdr("miss", { "X-Rows-Read": String(m.rows) }) });
@@ -352,7 +386,6 @@ async function handleCron(request, env, now) {
       try {
         const link = await job.run();
         error = link?.error || "";
-        if (job.name.startsWith("google")) await clearCache(link?.app_id, env.DB);
       } catch (e) {
         error = (e && e.message) || "sync failed";
       }
@@ -379,7 +412,6 @@ async function handleGoogle(request, env, route, proj, off, now, waitUntil) {
       if (request.method !== "POST") return json(405, { error: "use POST" });
       let after = link;
       if (canSync && google.due(link, now, google.MANUAL_EVERY_MS)) after = await google.syncProject(env, proj.appId, now);
-      await clearCache(proj.appId, d);
       return json(200, { data: google.statusOf(env, after, now) });
     }
     const q = new URL(request.url).searchParams;

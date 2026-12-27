@@ -3,7 +3,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { fakeD1 } from "./d1.js";
-import { handleApi, resetMemoryCache, TTL } from "../lib/api.js";
+import { handleApi, resetMemoryCache, TTL, BUDGET, readsKey } from "../lib/api.js";
 import { ensureSchema, insertRows, isBotRow, SCHEMA } from "../lib/schema.js";
 
 const DAY = 86_400_000;
@@ -101,4 +101,37 @@ test("a second dashboard load reads the shared cache, not events, even in a new 
   // Once the time is up, it is computed again.
   const later = await handleApi(new Request("https://a.pages.dev/api/overview?days=30", { headers: { "X-Read-Key": "rk" } }), e, NOW + TTL.overview * 1000 + 1);
   assert.equal(later.headers.get("X-Cache"), "miss");
+});
+
+test("near the daily read limit old answers are served, and nothing new is computed past the stop line", async () => {
+  const { e } = await setup(0, 20);
+  resetMemoryCache();
+  const get2 = async (path, now) => {
+    const saves = [];
+    const res = await handleApi(new Request("https://a.pages.dev/api/" + path, { headers: { "X-Read-Key": "rk" } }), e, now, (p) => saves.push(p));
+    await Promise.all(saves);
+    return { res, body: await res.json() };
+  };
+  const first = await get2("overview?days=1", NOW);
+  assert.equal(first.res.headers.get("X-Cache"), "miss");
+  const spend = (n, now) => e.DB.raw.prepare("INSERT OR REPLACE INTO meta (k, v) VALUES (?, ?)").run(readsKey(now), String(n));
+  const later = NOW + 30 * 60_000;
+
+  resetMemoryCache();
+  spend(BUDGET.soft, later);
+  const soft = await get2("overview?days=1", later);
+  assert.equal(soft.res.headers.get("X-Cache"), "stale");
+  assert.equal(soft.body.computed_at, first.body.computed_at);
+
+  resetMemoryCache(); // older than softAge: computed again while under the hard line
+  assert.equal((await get2("overview?days=1", NOW + 2 * 3600_000)).res.headers.get("X-Cache"), "miss");
+
+  resetMemoryCache();
+  spend(BUDGET.hard, NOW + 5 * 3600_000);
+  assert.equal((await get2("overview?days=1", NOW + 5 * 3600_000)).res.headers.get("X-Cache"), "stale");
+
+  spend(BUDGET.stop, later);
+  const none = await get2("trend?days=1", later);
+  assert.equal(none.res.status, 503);
+  assert.match(none.body.error, /07:00/);
 });

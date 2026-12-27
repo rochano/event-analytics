@@ -19,11 +19,28 @@
     if (path !== "config" && path.indexOf("aud=") < 0) path += (path.indexOf("?") < 0 ? "?" : "&") + "aud=" + state.aud;
     return fetch("/api/" + path, { headers: { "X-Read-Key": state.key } }).then(function (r) {
       if (r.status === 401) { showLogin("Read key ไม่ถูกต้อง"); throw new Error("unauthorized"); }
+      var stale = r.headers.get("X-Cache") === "stale";
       return r.json().then(function (b) {
         if (!r.ok) throw new Error(b.error || r.statusText);
+        if (stale) showStale(b.computed_at);
         return b.data !== undefined ? b.data : b;
       });
     });
+  }
+
+  // Near the database's daily read limit the server answers with stored numbers; say how old they are.
+  function showStale(at) {
+    var el = $("#stale-note");
+    if (!el) {
+      el = document.createElement("div");
+      el.id = "stale-note";
+      el.setAttribute("role", "status");
+      el.style.cssText = "position:fixed;left:12px;right:12px;bottom:12px;margin:auto;max-width:520px;z-index:20;padding:10px 14px;" +
+        "border-radius:10px;background:#FFF7E0;color:#5B4300;border:1px solid #F0D98A;font-size:14px;text-align:center";
+      document.body.appendChild(el);
+    }
+    el.textContent = "ประหยัดโควตาวันนี้: ตัวเลขบางส่วนคำนวณไว้เมื่อ " +
+      new Date(at).toLocaleString("th-TH", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) + " น.";
   }
 
   function showLogin(msg) {
