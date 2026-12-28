@@ -350,3 +350,13 @@ test("notebook: card group vs no-card group, opened, shared, coming back within 
   assert.deepEqual([by.c.people, by.c.opened, by.c.back7, by.c.games7_per_person], [1, 0, 1, 1]);
   assert.equal(data.arrivals, 1);
 });
+
+test("ingest: a project's extra origins (domain move) are allowed, others still dropped", async () => {
+  const e = { DB: fakeD1(), PROJECTS: "2|pk_PWISABtpdWHyyxXUWQldREB4|rk_c|https://rochano.github.io|||395|Chess", TZ_OFFSET_MINUTES: "420" };
+  for (const o of ["https://rochano.github.io", "https://chessgameth.com", "https://www.chessgameth.com"]) {
+    const res = await post(e, [{ event: "game_start", distinct_id: "u" }], { "X-Api-Key": "pk_PWISABtpdWHyyxXUWQldREB4", Origin: o });
+    assert.equal(res.headers.get("Access-Control-Allow-Origin"), o, o);
+  }
+  const bad = await post(e, [{ event: "x", distinct_id: "u" }], { "X-Api-Key": "pk_PWISABtpdWHyyxXUWQldREB4", Origin: "https://evil.com" });
+  assert.equal(bad.headers.get("Access-Control-Allow-Origin"), null);
+});
