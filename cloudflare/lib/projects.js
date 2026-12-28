@@ -1,7 +1,7 @@
 // Projects come from two places: the PROJECTS variable (read-only here) and
 // the projects table in D1, which the admin page adds to and edits. A short
 // per-isolate cache keeps lookups off D1 on every event.
-import { projectsFrom, sameKey } from "./config.js";
+import { projectsFrom, sameKey, withExtraOrigins } from "./config.js";
 
 export const PROJECTS_SCHEMA = [
   `CREATE TABLE IF NOT EXISTS projects (
@@ -45,7 +45,7 @@ export async function dbProjects(db) {
 // allProjects merges both sources. An id in PROJECTS wins over the same id in D1.
 export async function allProjects(env, now = Date.now()) {
   const fromEnv = projectsFrom(env).map((p) => ({ ...p, source: "env" }));
-  if (!env.DB) return fromEnv;
+  if (!env.DB) return fromEnv.map(withExtraOrigins);
   if (!cached || cached.db !== env.DB || cached.exp <= now) {
     let rows = [];
     try {
@@ -57,7 +57,7 @@ export async function allProjects(env, now = Date.now()) {
     cached = { db: env.DB, exp: now + TTL_MS, rows };
   }
   const ids = new Set(fromEnv.map((p) => p.appId));
-  return [...fromEnv, ...cached.rows.filter((p) => !ids.has(p.appId))];
+  return [...fromEnv, ...cached.rows.filter((p) => !ids.has(p.appId))].map(withExtraOrigins);
 }
 
 export function forgetProjects() {

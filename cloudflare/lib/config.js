@@ -40,6 +40,22 @@ export function tzLabel(min) {
   return `UTC${s}${String(Math.floor(a / 60)).padStart(2, "0")}:${String(a % 60).padStart(2, "0")}`;
 }
 
+// Sites a project also sends from, kept here so a domain move only needs a merge
+// (PROJECTS is a Cloudflare secret and wins over D1, so it can't be edited from the
+// admin page). Keyed by write key; added only to a non-empty list ("" stays "all").
+export const EXTRA_ORIGINS = {
+  // Chess Game TH moved from rochano.github.io to chessgameth.com on 2026-12-27.
+  pk_PWISABtpdWHyyxXUWQldREB4: ["https://chessgameth.com", "https://www.chessgameth.com"],
+};
+
+export function withExtraOrigins(p) {
+  const extra = EXTRA_ORIGINS[p.writeKey];
+  if (!extra || !p.origins.length) return p;
+  const have = new Set(p.origins.map((o) => o.toLowerCase()));
+  const add = extra.filter((o) => !have.has(o.toLowerCase()));
+  return add.length ? { ...p, origins: [...p.origins, ...add] } : p;
+}
+
 // Same rule as the Go collector: exact match, "*", or "https://*.example.com".
 export function originAllowed(list, origin) {
   if (!list.length) return true;
