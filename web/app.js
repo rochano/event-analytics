@@ -64,8 +64,63 @@
     return Math.floor(s / 60) + " น. " + (s % 60) + " วิ";
   }
 
+  // ---- Free-plan usage meter ----
+  function bytes(n) {
+    if (n >= 1e9) return (n / 1e9).toFixed(n >= 1e10 ? 0 : 1) + " GB";
+    if (n >= 1e6) return (n / 1e6).toFixed(n >= 1e7 ? 0 : 1) + " MB";
+    if (n >= 1e3) return Math.round(n / 1e3) + " KB";
+    return fmt(n) + " B";
+  }
+  function bkk(iso) {
+    var t = new Date(iso);
+    return t.toLocaleString("th-TH", { timeZone: "Asia/Bangkok", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) + " น.";
+  }
+  function loadQuota() {
+    api("quota?aud=all").then(function (q) {
+      if (!q || !q.items || !q.items.length) return;
+      $("#quota-card").classList.remove("hidden");
+      var v = function (x, n) { return x.unit === "bytes" ? bytes(n) : fmt(n); };
+      var groups = [];
+      q.items.forEach(function (x) {
+        var g = groups.filter(function (y) { return y.name === x.group; })[0];
+        if (!g) groups.push(g = { name: x.group, rows: [] });
+        g.rows.push(x);
+      });
+      var hot = q.items.filter(function (x) { return x.warn; });
+      var w = $("#quota-warn");
+      w.classList.toggle("hidden", !hot.length);
+      w.textContent = hot.length ? "ใกล้เต็มแล้ว (เกิน " + q.warn_at + "%): " + hot.map(function (x) { return x.group + " " + x.label + " " + Math.round(x.pct) + "%"; }).join(", ") : "";
+      $("#quota").innerHTML = groups.map(function (g) {
+        return '<div class="grp"><h3>' + esc(g.name) + "</h3>" + g.rows.map(function (x) {
+          var none = x.used == null;
+          var pct = none ? 0 : Math.min(100, x.pct);
+          var cls = none ? "none" : x.warn ? "hot" : x.pct >= 40 ? "mid" : "";
+          var est = x.source === "estimate" ? '<span class="est">ประมาณ</span>' : "";
+          var num = none ? '<b class="muted">ยังอ่านไม่ได้</b>' : "<b>" + v(x, x.used) + " / " + v(x, x.limit) + " · " + (x.pct < 1 && x.used > 0 ? "<1" : Math.round(x.pct)) + "%</b>";
+          var sub = [];
+          if (x.note) sub.push(esc(x.note));
+          if (x.resets_at && x.period === "day") sub.push("เริ่มนับใหม่ " + esc(bkk(x.resets_at)));
+          return '<div class="q-row ' + cls + '"><div class="q-head"><span>' + esc(x.label) + est + "</span>" + num + "</div>" +
+            '<div class="q-track"><div class="q-fill" style="width:' + pct + '%"></div></div>' +
+            (sub.length ? '<div class="q-sub">' + sub.join(" · ") + "</div>" : "") + "</div>";
+        }).join("") + "</div>";
+      }).join("");
+      var help = {
+        firebase: "ให้ service account " + (q.service_account ? "<code>" + esc(q.service_account) + "</code> " : "") + "มีบทบาท <b>Monitoring Viewer</b> ในโปรเจกต์ Firebase <code>" + esc(q.firebase_project) + "</code> (Google Cloud console > IAM)",
+        d1: "ตั้ง <code>CF_API_TOKEN</code> (สิทธิ์ Account Analytics: Read) และ <code>CF_ACCOUNT_ID</code> ใน Cloudflare Pages > Settings > Variables and Secrets"
+      };
+      var probs = q.problems || [];
+      $("#quota-setup").classList.toggle("hidden", !probs.length);
+      $("#quota-problems").innerHTML = probs.map(function (p) {
+        return "<li>" + esc(p.text) + (help[p.where] ? "<br>วิธีแก้: " + help[p.where] : "") + "</li>";
+      }).join("");
+      $("#quota-at").textContent = "ข้อมูลเมื่อ " + bkk(q.computed_at || new Date().toISOString());
+    }).catch(noop);
+  }
+
   function loadOverview() {
     var d = state.days;
+    loadQuota();
     loadSources();
     loadShop();
     loadForYou();

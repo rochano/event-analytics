@@ -52,6 +52,12 @@
   </div>
 
   <section id="tab-overview" class="tab">
+    <div class="card hidden" id="quota-card">
+      <div class="card-head"><h2>โควตาฟรีที่ใช้ไป</h2><span class="muted" id="quota-at"></span></div>
+      <div id="quota-warn" class="quota-warn hidden"></div>
+      <div id="quota" class="quota"></div>
+      <details id="quota-setup" class="quota-setup hidden"><summary>ทำให้ทุกช่องเป็นตัวเลขจริง</summary><ul id="quota-problems"></ul></details>
+    </div>
     <div class="card">
       <div class="card-head"><h2>สิ่งที่ควรรู้ (Insight อัตโนมัติ)</h2><span class="muted">เทียบกับช่วงก่อนหน้าที่ยาวเท่ากัน</span></div>
       <ul id="insights" class="insights"></ul>
