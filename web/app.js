@@ -107,12 +107,15 @@
       }).join("");
       var help = {
         firebase: "ให้ service account " + (q.service_account ? "<code>" + esc(q.service_account) + "</code> " : "") + "มีบทบาท <b>Monitoring Viewer</b> ในโปรเจกต์ Firebase <code>" + esc(q.firebase_project) + "</code> (Google Cloud console > IAM)",
+        firebase_spark: "ดูตัวเลขจริงได้ฟรีใน <a href=\"https://console.firebase.google.com/project/" + encodeURIComponent(q.firebase_project) + "/usage\" target=\"_blank\" rel=\"noopener\">Firebase console &gt; Usage and billing</a>",
         d1: "ตั้ง <code>CF_API_TOKEN</code> (สิทธิ์ Account Analytics: Read) และ <code>CF_ACCOUNT_ID</code> ใน Cloudflare Pages > Settings > Variables and Secrets"
       };
       var probs = q.problems || [];
       $("#quota-setup").classList.toggle("hidden", !probs.length);
+      var spark = probs.length && probs.every(function (p) { return p.where === "firebase_spark"; });
+      $("#quota-setup summary").textContent = spark ? "ตัวเลข Firebase ดูได้ที่ไหน" : "ทำให้ทุกช่องเป็นตัวเลขจริง";
       $("#quota-problems").innerHTML = probs.map(function (p) {
-        return "<li>" + esc(p.text) + (help[p.where] ? "<br>วิธีแก้: " + help[p.where] : "") + "</li>";
+        return "<li>" + esc(p.text) + (help[p.where] ? "<br>" + (p.where === "firebase_spark" ? "" : "วิธีแก้: ") + help[p.where] : "") + "</li>";
       }).join("");
       $("#quota-at").textContent = "ข้อมูลเมื่อ " + bkk(q.computed_at || new Date().toISOString());
     }).catch(noop);

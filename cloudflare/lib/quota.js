@@ -71,6 +71,8 @@ export async function monitoringValue(project, token, metric, from, now, how = "
   const j = await res.json().catch(() => ({}));
   if (!res.ok) {
     const msg = j.error?.message || String(res.status);
+    // Google refuses metric reads on a project without billing (Firebase Spark): nothing to fix on our side.
+    if (res.status === 403 && /requires billing/i.test(msg)) throw new BillingError("Google ไม่ให้อ่านตัวเลข Firebase ผ่าน API ตอนที่ยังไม่เปิด billing (แผน Spark ฟรี)");
     if (res.status === 403 && /not been used|disabled|not enabled/i.test(msg)) throw new QuotaError("ยังไม่ได้เปิด Cloud Monitoring API ในโปรเจกต์ของ service account");
     if (res.status === 403 || res.status === 401) throw new QuotaError(`service account ยังไม่มีสิทธิ์ Monitoring Viewer ในโปรเจกต์ Firebase (Google ตอบ: ${msg})`);
     if (res.status === 400 && /metric|filter/i.test(msg)) return null; // Google doesn't know this metric
@@ -87,6 +89,7 @@ export async function monitoringValue(project, token, metric, from, now, how = "
 }
 
 export class QuotaError extends Error {}
+export class BillingError extends QuotaError {}
 
 async function firebaseUsage(env, project, now, fetcher) {
   const sa = google.serviceAccount(env);
@@ -161,7 +164,7 @@ export async function report(env, proj, now, own, fetcher = fetch) {
       if (fb.error) { out.problems.push({ where: "firebase", text: fb.error }); fb = null; }
       else out.service_account = fb.email;
     } catch (e) {
-      out.problems.push({ where: "firebase", text: e instanceof QuotaError || e instanceof google.GoogleError ? e.message : "อ่านจาก Google ไม่สำเร็จ" });
+      out.problems.push({ where: e instanceof BillingError ? "firebase_spark" : "firebase", text: e instanceof QuotaError || e instanceof google.GoogleError ? e.message : "อ่านจาก Google ไม่สำเร็จ" });
       try { out.service_account = google.serviceAccount(env)?.email || ""; } catch {}
     }
     const resetFs = fb ? fb.day + 86_400_000 : zoneMidnight(now, "America/Los_Angeles") + 86_400_000;
