@@ -175,3 +175,22 @@ test("GET /api/quota with a read key, cached, even when the read budget is spent
   assert.equal(r2.headers.get("X-Cache"), "hit");
   assert.equal(LIMITS.d1_reads, 5_000_000);
 });
+
+test("Spark project (no billing): says the numbers can't be read, not a role problem", async () => {
+  forgetToken();
+  const apis = fakeApis();
+  const spark = async (url, init) => String(url).startsWith("https://monitoring.googleapis.com/")
+    ? new Response(JSON.stringify({ error: { message: "This API method requires billing to be enabled." } }), { status: 403 })
+    : apis.fn(url, init);
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = spark;
+  try {
+    const r = await report({ GOOGLE_SERVICE_ACCOUNT: await saJSON() }, PROJ, NOW, own, spark);
+    const p = r.problems.find((x) => x.where === "firebase_spark");
+    assert.match(p.text, /Spark/);
+    assert.doesNotMatch(p.text, /Monitoring Viewer/);
+    assert.equal(by(r).fs_reads.used, null);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
