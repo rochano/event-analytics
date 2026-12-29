@@ -72,7 +72,7 @@ export async function monitoringValue(project, token, metric, from, now, how = "
   if (!res.ok) {
     const msg = j.error?.message || String(res.status);
     if (res.status === 403 && /not been used|disabled|not enabled/i.test(msg)) throw new QuotaError("ยังไม่ได้เปิด Cloud Monitoring API ในโปรเจกต์ของ service account");
-    if (res.status === 403 || res.status === 401) throw new QuotaError("service account ยังไม่มีสิทธิ์ Monitoring Viewer ในโปรเจกต์ Firebase");
+    if (res.status === 403 || res.status === 401) throw new QuotaError(`service account ยังไม่มีสิทธิ์ Monitoring Viewer ในโปรเจกต์ Firebase (Google ตอบ: ${msg})`);
     if (res.status === 400 && /metric|filter/i.test(msg)) return null; // Google doesn't know this metric
     throw new QuotaError(`Google ตอบ ${res.status}: ${msg}`);
   }
