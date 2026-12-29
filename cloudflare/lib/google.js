@@ -88,7 +88,9 @@ export function serviceAccount(env) {
   }
 }
 
-const SCOPES = "https://www.googleapis.com/auth/webmasters.readonly https://www.googleapis.com/auth/analytics.readonly";
+// monitoring.read lets the quota card read Firebase usage (Firestore, Realtime Database) when the service account
+// has Monitoring Viewer on that Firebase project; without that role it reads nothing extra.
+const SCOPES = "https://www.googleapis.com/auth/webmasters.readonly https://www.googleapis.com/auth/analytics.readonly https://www.googleapis.com/auth/monitoring.read";
 const b64url = (bytes) => btoa(String.fromCharCode(...new Uint8Array(bytes))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 const b64urlText = (s) => b64url(new TextEncoder().encode(s));
 

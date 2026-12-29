@@ -168,3 +168,22 @@ section.tab { display: flex; flex-direction: column; gap: 16px; }
   #sec-findings td:nth-child(6):empty, #sec-findings td:nth-child(4):empty { display: none; }
 }
 #sec-history td:first-child { white-space: nowrap; }
+
+/* Free-plan usage meter (GitHub billing style) */
+.quota { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px 24px; margin-top: 12px; }
+.quota .grp h3 { margin: 0 0 8px; font-size: 13px; color: var(--muted); font-weight: 600; }
+.quota .q-row { display: flex; flex-direction: column; gap: 4px; padding: 6px 0; }
+.quota .q-head { display: flex; justify-content: space-between; gap: 8px; font-size: 13px; }
+.quota .q-head b { font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.quota .q-track { background: var(--track); border-radius: 4px; height: 8px; overflow: hidden; }
+.quota .q-fill { height: 8px; border-radius: 4px; background: var(--good); }
+.quota .q-row.mid .q-fill { background: #D97706; }
+.quota .q-row.hot .q-fill { background: var(--bad); }
+.quota .q-row.hot .q-head b { color: var(--bad); }
+.quota .q-row.none .q-track { background: repeating-linear-gradient(45deg, var(--track), var(--track) 6px, #E5E7EB 6px, #E5E7EB 12px); }
+.quota .q-sub { font-size: 12px; color: var(--muted); }
+.quota .est { display: inline-block; font-size: 11px; padding: 0 6px; border-radius: 6px; background: #FFF7ED; color: #C2410C; margin-left: 6px; vertical-align: 1px; }
+.quota-warn { margin-top: 12px; padding: 10px 12px; border-radius: 8px; background: #FEF2F2; color: var(--bad); font-size: 13px; font-weight: 500; }
+.quota-setup { margin-top: 10px; font-size: 13px; color: var(--muted); }
+.quota-setup summary { cursor: pointer; min-height: 32px; display: flex; align-items: center; }
+.quota-setup ul { margin: 4px 0 0; padding-left: 18px; }

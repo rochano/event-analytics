@@ -88,6 +88,9 @@ Dashboard และ SDK เป็นตัวเดียวกับเวอ�
 | `META_IG_CONFIG_ID` | Variable | (ไม่บังคับ) configuration ID แยกสำหรับ Instagram ถ้าไม่ใส่จะใช้ `META_CONFIG_ID` ซึ่งต้องมีสิทธิ์ instagram_basic และ instagram_manage_insights |
 | `TIKTOK_CLIENT_KEY` | Secret | Client key ของแอปใน TikTok for Developers (ดู [social.md](social.md)) |
 | `TIKTOK_CLIENT_SECRET` | Secret | Client secret ของแอป TikTok |
+| `CF_API_TOKEN` | Secret | (ไม่บังคับ) API token ของ Cloudflare สิทธิ์ **Account Analytics: Read** อย่างเดียว ให้การ์ด "โควตาฟรีที่ใช้ไป" อ่านจำนวนแถวที่ D1 อ่าน/เขียนจริง |
+| `CF_ACCOUNT_ID` | Variable | (ไม่บังคับ) Account ID ของ Cloudflare คู่กับ `CF_API_TOKEN` |
+| `FIREBASE_PROJECTS` | Variable | (ไม่บังคับ) `app_id:firebase-project-id,...` ให้การ์ดโควตาอ่าน Firestore/Realtime Database ของเกมนั้น (service account ใน `GOOGLE_SERVICE_ACCOUNT` ต้องมีบทบาท Monitoring Viewer ในโปรเจกต์ Firebase) |
 
 - **`/account.html`** ลูกค้าสมัครด้วยอีเมลและรหัสผ่าน สร้างโปรเจกต์ (สูงสุด 10) ได้ key และโค้ดพร้อมใช้ เห็นเฉพาะโปรเจกต์ของตัวเอง และดูว่าใช้ event ไปเท่าไรในเดือนนี้
 - **`/admin.html`** ผู้ดูแลเห็นทุกโปรเจกต์ เพิ่มโปรเจกต์ที่ไม่มีโควตา (สำหรับเกมของคุณเอง) และเปลี่ยนโควตาของลูกค้าแต่ละคน เช่นหลังลูกค้าจ่ายเงิน

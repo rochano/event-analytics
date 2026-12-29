@@ -16,6 +16,7 @@ import * as google from "./google.js";
 import * as youtube from "./youtube.js";
 import * as social from "./social.js";
 import * as security from "./security.js";
+import * as quota from "./quota.js";
 
 const json = (status, body, headers = {}) =>
   new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json", ...headers } });
@@ -126,7 +127,7 @@ class BadRequest extends Error {}
 const cache = new Map();
 export const TTL = {
   overview: 300, trend: 300, breakdown: 300, events: 600, funnel: 300, retention: 3600,
-  live: 3, seo: 600, vitals: 900, insights: 1800, sources: 600, hours: 600, shop: 600, foryou: 600, notebook: 600,
+  live: 3, quota: 600, seo: 600, vitals: 900, insights: 1800, sources: 600, hours: 600, shop: 600, foryou: 600, notebook: 600,
 };
 const SHARED_MIN_TTL = 60;
 
@@ -236,7 +237,8 @@ export async function handleApi(request, env, now = Date.now(), waitUntil = (p) 
       }
       old = row;
     }
-    const spent = await spentToday(d, now);
+    // The quota card reads a few rows and is most needed when the budget is nearly spent, so it is never held back.
+    const spent = route === "quota" ? 0 : await spentToday(d, now);
     if (old) {
       const age = now - (old.exp - TTL[route] * 1000);
       if (spent >= BUDGET.hard || (spent >= BUDGET.soft && age < BUDGET.softAge)) {
@@ -245,7 +247,7 @@ export async function handleApi(request, env, now = Date.now(), waitUntil = (p) 
     }
     if (spent >= BUDGET.stop) return json(503, { error: QUOTA_MSG });
     m = meter(d);
-    data = await compute(route, url.searchParams, m.db, proj.appId, off, now);
+    data = await compute(route, url.searchParams, m.db, proj.appId, off, now, { env, proj });
   } catch (e) {
     if (e instanceof BadRequest) return json(400, { error: e.message });
     console.error("query failed", route, e && e.message);
@@ -267,7 +269,7 @@ export async function handleApi(request, env, now = Date.now(), waitUntil = (p) 
   return new Response(body, { headers: hdr("miss", { "X-Rows-Read": String(m.rows) }) });
 }
 
-async function compute(route, q, d, appId, off, now) {
+async function compute(route, q, d, appId, off, now, ctx = {}) {
   const days = () => intParam(q, "days", 30, 1, 400, "days must be 1..400");
   // Real visitors by default; aud=all also counts bots and the site's own traffic.
   const aud = q.get("aud") === "all" ? "all" : "real";
@@ -307,6 +309,12 @@ async function compute(route, q, d, appId, off, now) {
       if (!Number.isInteger(limit) || limit <= 0 || limit > 200) limit = 30;
       const [events, active] = await Promise.all([store.live(d, appId, now, limit, aud), store.activeNow(d, appId, now, aud)]);
       return { events, active_now: active };
+    }
+    case "quota": {
+      // Free-plan usage meter: Firebase + D1 from their own APIs when set up, else gstats' own counters.
+      const ids = (await allProjects(ctx.env).catch(() => [])).map((p) => p.appId);
+      const own = await quota.ownCounters(d, ids, appId, now, readsKey(now));
+      return quota.report(ctx.env, ctx.proj, now, own);
     }
     case "seo": {
       const r = daysRange(now, days(), off);
