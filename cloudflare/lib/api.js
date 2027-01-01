@@ -269,10 +269,19 @@ export async function handleApi(request, env, now = Date.now(), waitUntil = (p) 
   return new Response(body, { headers: hdr("miss", { "X-Rows-Read": String(m.rows) }) });
 }
 
+// geoAud adds a country filter to aud ("real:TH", "all:-TH"); anything but an optional "-" and two letters is refused.
+export function geoAud(aud, geo) {
+  if (!geo) return aud;
+  const g = String(geo).toUpperCase();
+  if (!/^-?[A-Z]{2}$/.test(g)) throw new BadRequest("geo must be a country code like TH, or -TH for every other country");
+  return `${aud}:${g}`;
+}
+
 async function compute(route, q, d, appId, off, now, ctx = {}) {
   const days = () => intParam(q, "days", 30, 1, 400, "days must be 1..400");
   // Real visitors by default; aud=all also counts bots and the site's own traffic.
-  const aud = q.get("aud") === "all" ? "all" : "real";
+  // geo=TH keeps visitors' events from Thailand, geo=-TH from other countries (any two-letter code works).
+  const aud = geoAud(q.get("aud") === "all" ? "all" : "real", q.get("geo"));
   switch (route) {
     case "overview": {
       const r = daysRange(now, days(), off);
@@ -323,7 +332,7 @@ async function compute(route, q, d, appId, off, now, ctx = {}) {
     }
     case "sources": {
       const by = q.get("by") || "source";
-      if (!["source", "country", "device"].includes(by)) throw new BadRequest("by must be source, country or device");
+      if (!["source", "country", "device", "lang"].includes(by)) throw new BadRequest("by must be source, country, device or lang");
       return store.sources(d, appId, daysRange(now, days(), off), by, off, aud);
     }
     case "hours":

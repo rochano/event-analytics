@@ -3,6 +3,8 @@
 
   var state = { key: "", days: 30, aud: "real", tab: "overview", config: null, liveTimer: null };
   try { if (localStorage.getItem("gstats_aud") === "all") state.aud = "all"; } catch (e) {}
+  state.geo = "";
+  try { state.geo = localStorage.getItem("gstats_geo") || ""; } catch (e) {}
   var $ = function (s) { return document.querySelector(s); };
   var $$ = function (s) { return Array.prototype.slice.call(document.querySelectorAll(s)); };
   var nf = new Intl.NumberFormat("en-US");
@@ -17,6 +19,8 @@
   // Every report counts real visitors unless "ทั้งหมด" is picked (aud=all also counts bots and the site's own traffic).
   function api(path) {
     if (path !== "config" && path.indexOf("aud=") < 0) path += (path.indexOf("?") < 0 ? "?" : "&") + "aud=" + state.aud;
+    // ไทย / ต่างชาติ: every report is cut to that country group (geo=TH or -TH), except where a call already picks one.
+    if (path !== "config" && state.geo && path.indexOf("geo=") < 0) path += "&geo=" + encodeURIComponent(state.geo);
     return fetch("/api/" + path, { headers: { "X-Read-Key": state.key } }).then(function (r) {
       if (r.status === 401) { showLogin("Read key ไม่ถูกต้อง"); throw new Error("unauthorized"); }
       var stale = r.headers.get("X-Cache") === "stale";
@@ -189,6 +193,7 @@
   function srcName(v, by) {
     if (by === "device") return DEV[v] || v;
     if (by === "country") return v === "?" ? "ไม่ทราบ" : v;
+    if (by === "lang") return v === "th" ? "ไทย" : v === "en" ? "อังกฤษ" : v === "?" ? "ยังไม่ส่งภาษา" : v;
     if (SRC[v]) return SRC[v];
     var p = v.split("/");
     if (p[1] === "share") return "คนแชร์ต่อ (" + p[0] + ")";
@@ -213,7 +218,7 @@
     $$("#src-by button").forEach(function (b) { b.classList.toggle("on", b.dataset.by === by); });
     api("sources?by=" + by + "&days=" + state.days).then(function (rows) {
       if (!rows.length) { $("#src-table").innerHTML = '<tr><td class="muted">ยังไม่มีข้อมูล</td></tr>'; return; }
-      var head = '<tr><th>' + (by === "source" ? "ช่องทาง (ครั้งแรกที่เข้ามา)" : by === "country" ? "ประเทศ" : "อุปกรณ์") +
+      var head = '<tr><th>' + (by === "source" ? "ช่องทาง (ครั้งแรกที่เข้ามา)" : by === "country" ? "ประเทศ" : by === "lang" ? "ภาษาในเกม" : "อุปกรณ์") +
         '</th><th class="num">เปิดเว็บ</th><th class="num">แตะจริง</th><th class="num">เริ่มเกม</th><th class="num">เล่นจบ</th>' +
         '<th class="num">กลับมาวันอื่น</th><th class="num">เวลาต่อคน (กลาง)</th><th class="num">เวลารวม</th>' +
         (by === "country" ? "" : '<th class="num">จาก ' + esc(rows[0].home || "") + "</th>") + "</tr>";
@@ -1028,6 +1033,7 @@
     $$(".tabs button").forEach(function (b) { b.classList.toggle("on", b.dataset.tab === state.tab); });
     $$(".seg button[data-days]").forEach(function (b) { b.classList.toggle("on", Number(b.dataset.days) === state.days); });
     $$(".seg button[data-aud]").forEach(function (b) { b.classList.toggle("on", b.dataset.aud === state.aud); });
+    $$(".seg button[data-geo]").forEach(function (b) { b.classList.toggle("on", b.dataset.geo === state.geo); });
     $$(".tab").forEach(function (t) { t.classList.toggle("hidden", t.id !== "tab-" + state.tab); });
     clearInterval(state.liveTimer);
     if (state.tab === "overview") { loadOverview(); loadInsights(); }
@@ -1064,6 +1070,13 @@
     b.addEventListener("click", function () {
       state.aud = b.dataset.aud;
       try { localStorage.setItem("gstats_aud", state.aud); } catch (e) {}
+      render();
+    });
+  });
+  $$(".seg button[data-geo]").forEach(function (b) {
+    b.addEventListener("click", function () {
+      state.geo = b.dataset.geo;
+      try { localStorage.setItem("gstats_geo", state.geo); } catch (e) {}
       render();
     });
   });

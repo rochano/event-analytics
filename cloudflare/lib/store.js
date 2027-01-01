@@ -17,6 +17,8 @@ export const DIMENSIONS = {
   player_stage: "COALESCE(json_extract(props, '$.player_stage'), '')",
   first_src: "COALESCE(json_extract(props, '$.first_src'), '')",
   day_n: "COALESCE(json_extract(props, '$.day_n'), '')",
+  lang: "COALESCE(json_extract(props, '$.lang'), '')",
+  device_lang: "lower(substr(COALESCE(json_extract(props, '$.dl'), ''), 1, 2))",
 };
 
 // Who is counted. "real" leaves out bots (by user agent or a scripted browser)
@@ -27,9 +29,17 @@ export const INTERNAL_TYPES = ["owner", "our_bot", "outside_bot"];
 // A visitor is also left out entirely when any of their events was a bot (the bots table, filled at ingest; see
 // isBotRow in schema.js). appId is a number from the project list, never user input.
 export { SLOW_FCP_MS } from "./schema.js";
+//
+// aud may end with a country part: "real:TH" keeps events from Thailand, "real:-TH" events from any other known
+// country (an unknown country counts as neither). The code is checked to be two capital letters (see geoAud in api.js).
 export function audSQL(aud, appId) {
-  if (aud !== "real") return "";
-  return ` AND device_type != 'Bot' AND COALESCE(json_extract(props, '$.player_type'), '') NOT IN (${INTERNAL_TYPES.map((t) => `'${t}'`).join(", ")})` +
+  const [who, geo] = String(aud || "").split(":");
+  let sql = "";
+  if (geo && /^-?[A-Z]{2}$/.test(geo)) {
+    sql = geo[0] === "-" ? ` AND country_code != '${geo.slice(1)}' AND country_code != ''` : ` AND country_code = '${geo}'`;
+  }
+  if (who !== "real") return sql;
+  return sql + ` AND device_type != 'Bot' AND COALESCE(json_extract(props, '$.player_type'), '') NOT IN (${INTERNAL_TYPES.map((t) => `'${t}'`).join(", ")})` +
     ` AND distinct_id NOT IN (SELECT distinct_id FROM bots WHERE app_id = ${Number(appId)})`;
 }
 
@@ -285,7 +295,7 @@ export async function visitorStats(db, appId, r, off, aud = "all") {
   const [base, srcs, spans] = await Promise.all([
     // Bare columns come from the row that holds MIN(ts): the visitor's first event in the range.
     all(db, `SELECT distinct_id AS d, MIN(ts) AS t0, utm_source AS us, utm_medium AS um, referrer_domain AS ref,
-                    country_code AS cc, device_type AS dev,
+                    country_code AS cc, device_type AS dev, json_extract(props, '$.lang') AS lg,
                     COUNT(DISTINCT date((ts + ?) / 1000, 'unixepoch')) AS days,
                     SUM(event = 'game_start') AS gs, SUM(event = 'game_end') AS ge,
                     SUM(COALESCE(json_extract(props, '$.player_type'), '') = 'human') AS hum,
@@ -302,18 +312,19 @@ export async function visitorStats(db, appId, r, off, aud = "all") {
   const fs = new Map(srcs.map((x) => [x.d, x.fs]));
   const sp = new Map(spans.map((x) => [x.d, x.span || 0]));
   return base.map((x) => ({
-    id: x.d, first: x.t0, source: sourceOf(fs.get(x.d), x.us, x.um, x.ref), country: x.cc || "", device: x.dev || "",
+    id: x.d, first: x.t0, source: sourceOf(fs.get(x.d), x.us, x.um, x.ref), country: x.cc || "", device: x.dev || "", lang: x.lg || "",
     days: x.days || 0, games: x.gs || 0, finished: x.ge || 0, human: (x.hum || 0) > 0,
     secs: x.vt ? Number(x.act) || 0 : sp.get(x.d) || 0, measured: !!x.vt,
   }));
 }
 
-// sources groups visitors by channel (by = source | country | device): how many came,
+// sources groups visitors by channel (by = source | country | device | lang, the game's language on the first event): how many came,
 // how many really touched the page, started and finished a game, came back on another
 // day, and their median time (of the ones who touched the page).
 export async function sources(db, appId, r, by, off, aud = "all") {
   const list = await visitorStats(db, appId, r, off, aud);
-  const key = by === "country" ? (v) => v.country || "?" : by === "device" ? (v) => v.device || "?" : (v) => v.source;
+  const key = by === "country" ? (v) => v.country || "?" : by === "device" ? (v) => v.device || "?" :
+    by === "lang" ? (v) => v.lang || "?" : (v) => v.source;
   const home = top(list.map((x) => x.country));
   const groups = new Map();
   for (const v of list) {
