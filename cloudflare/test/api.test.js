@@ -360,3 +360,43 @@ test("ingest: a project's extra origins (domain move) are allowed, others still 
   const bad = await post(e, [{ event: "x", distinct_id: "u" }], { "X-Api-Key": "pk_PWISABtpdWHyyxXUWQldREB4", Origin: "https://evil.com" });
   assert.equal(bad.headers.get("Access-Control-Allow-Origin"), null);
 });
+
+test("geo: Thai vs foreign visitors in every report; sources by game language; language breakdowns", async () => {
+  const e = env();
+  const now = Date.now();
+  const t = (s) => iso(now - 3600_000 + s * 1000);
+  const ev = (event, id, s, props = {}) => ({ event, distinct_id: id, session_id: "s_" + id, timestamp: t(s), properties: { $user_agent: UA_MOBILE, player_type: "human", ...props } });
+  const send = async (batch, cc) => assert.equal((await post(e, { api_key: "pk_test", sent_at: iso(Date.now()), batch }, { "CF-IPCountry": cc })).status, 204);
+  await send([ev("$pageview", "th1", 0, { lang: "th", dl: "th-TH" }), ev("game_start", "th1", 5, { lang: "th", dl: "th-TH", first_src: "tiktok/referral" })], "TH");
+  await send([ev("$pageview", "us1", 0, { lang: "en", dl: "en-US" }), ev("game_start", "us1", 5, { lang: "en", dl: "en-US", first_src: "reddit/social" })], "US");
+  await send([ev("$pageview", "gb1", 0, { lang: "en", dl: "en-GB", first_src: "reddit/social" })], "GB");
+  await send([ev("$pageview", "xx1", 0, {})], ""); // country unknown: in neither group
+
+  const ov = async (q) => (await get(e, "overview?days=7&aud=all" + q)).data.current;
+  const all = await ov(""), th = await ov("&geo=TH"), abroad = await ov("&geo=-th");
+  const n = (o) => o.visitors;
+  assert.equal(n(all), 4);
+  assert.equal(n(th), 1);
+  assert.equal(n(abroad), 2);
+
+  const src = Object.fromEntries((await get(e, "sources?days=7&aud=all&geo=-TH")).data.map((r) => [r.value, r]));
+  assert.equal(src["reddit/social"].visitors, 2);
+  assert.equal(src["reddit/social"].played, 1);
+  assert.equal(src["tiktok/referral"], undefined);
+
+  const lang = Object.fromEntries((await get(e, "sources?days=7&aud=all&by=lang")).data.map((r) => [r.value, r]));
+  assert.equal(lang.en.visitors, 2);
+  assert.equal(lang.th.visitors, 1);
+  assert.equal(lang["?"].visitors, 1);
+
+  const dl = (await get(e, "breakdown?dim=device_lang&days=7&aud=all&event=$pageview")).data;
+  assert.ok(dl.some((r) => r.value === "en"));
+  assert.ok(dl.some((r) => r.value === "th"));
+  assert.ok((await get(e, "breakdown?dim=lang&days=7&aud=all")).data.some((r) => r.value === "en"));
+
+  const ret = (await get(e, "retention?weeks=2&aud=all&geo=-TH")).data;
+  assert.equal(ret[ret.length - 1].size, 2);
+
+  assert.equal((await get(e, "overview?geo=Thailand")).status, 400);
+  assert.equal((await get(e, "overview?geo=T'H")).status, 400);
+});

@@ -19,6 +19,11 @@
         <button type="button" data-aud="real" class="on">คนจริง</button>
         <button type="button" data-aud="all">ทั้งหมด</button>
       </div>
+      <div class="seg" role="group" aria-label="ประเทศ" title="ตามประเทศของ IP ตอนเข้าเว็บ · ต่างชาติ = ประเทศอื่นที่รู้ประเทศ">
+        <button type="button" data-geo="" class="on">ทุกประเทศ</button>
+        <button type="button" data-geo="TH">ไทย</button>
+        <button type="button" data-geo="-TH">ต่างชาติ</button>
+      </div>
       <div class="seg" role="group" aria-label="ช่วงเวลา">
         <button type="button" data-days="7">7 วัน</button>
         <button type="button" data-days="30" class="on">30 วัน</button>
@@ -81,6 +86,7 @@
           <button type="button" data-by="source" class="on">ช่องทาง</button>
           <button type="button" data-by="country">ประเทศ</button>
           <button type="button" data-by="device">อุปกรณ์</button>
+          <button type="button" data-by="lang">ภาษาในเกม</button>
         </div>
       </div>
       <div class="scroll"><table class="table" id="src-table"></table></div>
