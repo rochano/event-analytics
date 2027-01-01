@@ -152,15 +152,16 @@ export function funnelLevel(evs, steps, windowMs) {
   return best;
 }
 
-// retention returns weekly cohorts by first-seen week.
+// retention returns weekly cohorts by first-seen week. The first sighting comes from the seen table (any event,
+// whoever counted it), so only the weeks shown are read from events; who is counted is decided by the days part.
 export async function retention(db, appId, now, weeks, off, aud = "all") {
   const from = localMonday(now, off) - 7 * (weeks - 1) * DAY;
   const fromDay = localDay(from, off);
   const o = offMs(off);
   const rows = await all(db,
     `WITH cohort AS (
-       SELECT distinct_id, date((MIN(ts) + ?) / 1000, 'unixepoch', 'weekday 0', '-6 days') AS cw
-       FROM events WHERE app_id = ?${audSQL(aud, appId)} GROUP BY distinct_id HAVING cw >= ?
+       SELECT distinct_id, date((first_ts + ?) / 1000, 'unixepoch', 'weekday 0', '-6 days') AS cw
+       FROM seen WHERE app_id = ? AND first_ts >= ? AND cw >= ?
      ), days AS (
        SELECT DISTINCT distinct_id, date((ts + ?) / 1000, 'unixepoch') AS d
        FROM events WHERE app_id = ?${audSQL(aud, appId)} AND ts >= ?
@@ -169,7 +170,7 @@ export async function retention(db, appId, now, weeks, off, aud = "all") {
             CAST(ROUND((julianday(date(days.d, 'weekday 0', '-6 days')) - julianday(c.cw)) / 7) AS INTEGER) AS n,
             COUNT(DISTINCT days.distinct_id) AS u
      FROM days JOIN cohort AS c ON c.distinct_id = days.distinct_id
-     GROUP BY w, n HAVING n >= 0 AND n < ?`, o, appId, fromDay, o, appId, from, weeks);
+     GROUP BY w, n HAVING n >= 0 AND n < ?`, o, appId, from - DAY, fromDay, o, appId, from, weeks);
   const byWeek = {};
   for (const x of rows) {
     (byWeek[x.w] ||= new Array(weeks).fill(0))[x.n] = x.u;
