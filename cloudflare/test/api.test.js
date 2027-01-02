@@ -367,7 +367,7 @@ test("geo: Thai vs foreign visitors in every report; sources by game language; l
   const t = (s) => iso(now - 3600_000 + s * 1000);
   const ev = (event, id, s, props = {}) => ({ event, distinct_id: id, session_id: "s_" + id, timestamp: t(s), properties: { $user_agent: UA_MOBILE, player_type: "human", ...props } });
   const send = async (batch, cc) => assert.equal((await post(e, { api_key: "pk_test", sent_at: iso(Date.now()), batch }, { "CF-IPCountry": cc })).status, 204);
-  await send([ev("$pageview", "th1", 0, { lang: "th", dl: "th-TH" }), ev("game_start", "th1", 5, { lang: "th", dl: "th-TH", first_src: "tiktok/referral" })], "TH");
+  await send([ev("$pageview", "th1", 0, { dl: "th-TH" }), ev("game_start", "th1", 5, { lang: "th", dl: "th-TH", first_src: "tiktok/referral" })], "TH");
   await send([ev("$pageview", "us1", 0, { lang: "en", dl: "en-US" }), ev("game_start", "us1", 5, { lang: "en", dl: "en-US", first_src: "reddit/social" })], "US");
   await send([ev("$pageview", "gb1", 0, { lang: "en", dl: "en-GB", first_src: "reddit/social" })], "GB");
   await send([ev("$pageview", "xx1", 0, {})], ""); // country unknown: in neither group
