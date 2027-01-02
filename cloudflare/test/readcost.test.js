@@ -3,7 +3,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { fakeD1 } from "./d1.js";
-import { handleApi, resetMemoryCache, TTL, BUDGET, readsKey } from "../lib/api.js";
+import { handleApi, resetMemoryCache, TTL, BUDGET, readsKey, LOCK_MS } from "../lib/api.js";
 import { ensureSchema, insertRows, isBotRow, SCHEMA } from "../lib/schema.js";
 
 const DAY = 86_400_000;
@@ -167,4 +167,26 @@ test("the same question asked again while it is being computed waits for that an
   assert.equal(meter.n, once);
   assert.deepEqual(all.map((x) => x.res.headers.get("X-Cache")).sort(), ["miss", "wait", "wait", "wait", "wait"]);
   for (const x of all) assert.deepEqual(x.body, one.body);
+});
+
+test("an answer another isolate is computing (lock row) is waited for in the shared cache, not recomputed", async () => {
+  const { e, meter } = await setup(0, 200);
+  resetMemoryCache();
+  const path = "breakdown?dim=player_type&aud=all&limit=8&days=30";
+  const ck = "1|breakdown?aud=all&days=30&dim=player_type&limit=8";
+  e.DB.raw.prepare("INSERT INTO meta (k, v) VALUES (?, ?)").run("lock:" + ck, String(NOW + LOCK_MS));
+  setTimeout(() => e.DB.raw.prepare("INSERT OR REPLACE INTO api_cache (k, body, exp) VALUES (?, ?, ?)")
+    .run(ck, JSON.stringify({ data: [{ value: "x", events: 1, users: 1 }], computed_at: "then" }), NOW + 300_000), 700);
+  meter.n = 0;
+  const { res, body } = await get(e, path);
+  assert.equal(res.headers.get("X-Cache"), "wait");
+  assert.equal(body.computed_at, "then");
+  assert.equal(meter.n, 0);
+  // A lock older than LOCK_MS is taken over, and released once the answer is saved.
+  resetMemoryCache();
+  e.DB.raw.exec("DELETE FROM api_cache");
+  e.DB.raw.prepare("UPDATE meta SET v = ? WHERE k = ?").run(String(NOW - 1), "lock:" + ck);
+  const again = await get(e, path);
+  assert.equal(again.res.headers.get("X-Cache"), "miss");
+  assert.equal(e.DB.raw.prepare("SELECT COUNT(*) AS n FROM meta WHERE k = ?").get("lock:" + ck).n, 0);
 });

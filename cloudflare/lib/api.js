@@ -243,6 +243,22 @@ export async function handleApi(request, env, now = Date.now(), waitUntil = (p) 
   }
 }
 
+// Lock for one answer being computed: taken if free or older than LOCK_MS (a crashed compute can't block for long).
+export const LOCK_MS = 30_000;
+const LOCK_POLLS = 24, LOCK_POLL_MS = 500;
+const lockKey = (ck) => "lock:" + ck;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function takeLock(d, ck, now) {
+  try {
+    const res = await d.prepare(
+      "INSERT INTO meta (k, v) VALUES (?, ?) ON CONFLICT (k) DO UPDATE SET v = excluded.v WHERE CAST(meta.v AS INTEGER) < ?",
+    ).bind(lockKey(ck), String(now + LOCK_MS), now).run();
+    return Number(res?.meta?.changes) > 0;
+  } catch {
+    return null; // no lock: just compute
+  }
+}
+
 async function answerMiss(request, env, now, waitUntil, route, url, proj, off, ck, hdr) {
   const R = (response, answer = null) => ({ response, answer });
   const shared = TTL[route] >= SHARED_MIN_TTL;
@@ -269,6 +285,19 @@ async function answerMiss(request, env, now, waitUntil, route, url, proj, off, c
       }
     }
     if (spent >= BUDGET.stop) return R(json(503, { error: QUOTA_MSG }));
+    // Another isolate may be working out this very answer right now (requests of one page load are spread over
+    // isolates, so the in-memory wait above can't see it). A short lock row in meta says so: then poll the shared
+    // cache for its answer (one row read each) instead of reading the events again.
+    if (shared) {
+      const held = await takeLock(d, ck, now);
+      if (held === false) {
+        for (let i = 0; i < LOCK_POLLS; i++) {
+          await sleep(LOCK_POLL_MS);
+          const row = await d.prepare("SELECT body, exp FROM api_cache WHERE k = ?").bind(ck).first().catch(() => null);
+          if (row && row.exp > now) return R(new Response(row.body, { headers: hdr("wait") }), row.body);
+        }
+      }
+    }
     m = meter(d);
     data = await compute(route, url.searchParams, m.db, proj.appId, off, now, { env, proj });
   } catch (e) {
@@ -286,6 +315,7 @@ async function answerMiss(request, env, now, waitUntil, route, url, proj, off, c
   if (shared) {
     const d = env.DB;
     const save = d.prepare("INSERT OR REPLACE INTO api_cache (k, body, exp) VALUES (?, ?, ?)").bind(ck, body, exp).run()
+      .then(() => d.prepare("DELETE FROM meta WHERE k = ?").bind(lockKey(ck)).run())
       .then(() => (Math.random() < 0.02 ? d.prepare("DELETE FROM api_cache WHERE exp < ?").bind(now - KEEP_STALE_MS).run() : null));
     waitUntil(save.catch((e) => console.error("cache save failed", e && e.message)));
   }
