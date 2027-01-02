@@ -152,3 +152,19 @@ test("retention finds new visitors in the seen table, filled at ingest and once 
   const weeks = (await res.json()).data;
   assert.equal(weeks[weeks.length - 1].size, 1); // only "fresh" is new this week
 });
+
+test("the same question asked again while it is being computed waits for that answer", async () => {
+  const { e, meter } = await setup(0, 200);
+  resetMemoryCache();
+  meter.n = 0;
+  const one = await get(e, "breakdown?dim=player_type&aud=all&limit=8&days=30");
+  const once = meter.n;
+  assert.ok(once > 0);
+  resetMemoryCache();
+  e.DB.raw.exec("DELETE FROM api_cache");
+  meter.n = 0;
+  const all = await Promise.all(Array.from({ length: 5 }, () => get(e, "breakdown?dim=player_type&aud=all&limit=8&days=30")));
+  assert.equal(meter.n, once);
+  assert.deepEqual(all.map((x) => x.res.headers.get("X-Cache")).sort(), ["miss", "wait", "wait", "wait", "wait"]);
+  for (const x of all) assert.deepEqual(x.body, one.body);
+});
