@@ -36,6 +36,16 @@ export const SCHEMA = [
     distinct_id TEXT    NOT NULL,
     PRIMARY KEY (app_id, distinct_id)
   ) WITHOUT ROWID`,
+  // When each visitor was first seen, kept at ingest so the retention card finds this week's new visitors without
+  // reading every event ever stored (that full scan was 40% of D1's daily reads on 2027-01-01). Rows outlive
+  // deleteOld on purpose: a visitor whose first events aged out is still not new.
+  `CREATE TABLE IF NOT EXISTS seen (
+    app_id      INTEGER NOT NULL,
+    distinct_id TEXT    NOT NULL,
+    first_ts    INTEGER NOT NULL,
+    PRIMARY KEY (app_id, distinct_id)
+  ) WITHOUT ROWID`,
+  `CREATE INDEX IF NOT EXISTS seen_app_first ON seen (app_id, first_ts)`,
   // Finished dashboard answers shared by every isolate (one row read per hit). See handleApi.
   `CREATE TABLE IF NOT EXISTS api_cache (
     k    TEXT    PRIMARY KEY,
@@ -77,6 +87,13 @@ export async function ensureSchema(db) {
       db.prepare("INSERT OR REPLACE INTO meta (k, v) VALUES ('bots_v1', '1')"),
     ]);
   }
+  // Fill seen from the events stored before the table existed: one full scan, once per database.
+  if (!(await db.prepare("SELECT v FROM meta WHERE k = 'seen_v1'").first())) {
+    await db.batch([
+      db.prepare("INSERT OR IGNORE INTO seen (app_id, distinct_id, first_ts) SELECT app_id, distinct_id, MIN(ts) FROM events GROUP BY app_id, distinct_id"),
+      db.prepare("INSERT OR REPLACE INTO meta (k, v) VALUES ('seen_v1', '1')"),
+    ]);
+  }
   ready.add(db);
 }
 
@@ -92,5 +109,10 @@ export async function insertRows(db, appId, rows) {
     const bot = db.prepare("INSERT OR IGNORE INTO bots (app_id, distinct_id) VALUES (?, ?)");
     for (const id of botIds) stmts.push(bot.bind(appId, id));
   }
+  // First sighting per visitor: only a new visitor writes a row (and an index row); a known one is a key lookup.
+  const firstTs = new Map();
+  for (const r of rows) if (!(firstTs.get(r.distinct_id) <= r.ts)) firstTs.set(r.distinct_id, r.ts);
+  const seen = db.prepare("INSERT OR IGNORE INTO seen (app_id, distinct_id, first_ts) VALUES (?, ?, ?)");
+  for (const [id, ts] of firstTs) stmts.push(seen.bind(appId, id, ts));
   await db.batch(stmts);
 }

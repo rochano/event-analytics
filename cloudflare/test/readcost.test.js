@@ -68,7 +68,7 @@ test("bots stored before the bots table existed are filled in once", async () =>
 test("real-visitor reports read only the rows in their date range", async () => {
   const { e, meter } = await setup(5000, 100);
   resetMemoryCache();
-  for (const p of ["overview?days=1", "trend?days=1", "breakdown?dim=pathname&days=1", "sources?days=1", "hours?touched=1&days=1", "seo?days=1"]) {
+  for (const p of ["overview?days=1", "trend?days=1", "breakdown?dim=pathname&days=1", "sources?days=1", "hours?touched=1&days=1", "seo?days=1", "retention?weeks=8"]) {
     meter.n = 0;
     const { res } = await get(e, p);
     assert.equal(res.status, 200, p);
@@ -134,4 +134,21 @@ test("near the daily read limit old answers are served, and nothing new is compu
   const none = await get2("trend?days=1", later);
   assert.equal(none.res.status, 503);
   assert.match(none.body.error, /07:00/);
+});
+
+test("retention finds new visitors in the seen table, filled at ingest and once from older events", async () => {
+  const d = fakeD1();
+  d.raw.exec(SCHEMA[0]);
+  // "back" first came 100 days ago (before seen existed) and again this week; "fresh" is new this week.
+  d.raw.prepare("INSERT INTO events (app_id, ts, event, distinct_id, device_type, props) VALUES (1, ?, '$pageview', 'back', 'Mobile', '{}')").run(NOW - 100 * DAY);
+  await ensureSchema(d);
+  assert.equal(d.raw.prepare("SELECT first_ts FROM seen WHERE distinct_id = 'back'").get().first_ts, NOW - 100 * DAY);
+  await insertRows(d, 1, [row(NOW - 3600_000, "back"), row(NOW - 3600_000, "fresh"), row(NOW - 7200_000, "fresh")]);
+  assert.equal(d.raw.prepare("SELECT first_ts FROM seen WHERE distinct_id = 'back'").get().first_ts, NOW - 100 * DAY);
+  assert.equal(d.raw.prepare("SELECT first_ts FROM seen WHERE distinct_id = 'fresh'").get().first_ts, NOW - 7200_000);
+  resetMemoryCache();
+  const res = await handleApi(new Request("https://a.pages.dev/api/retention?weeks=2&aud=all", { headers: { "X-Read-Key": "rk" } }),
+    { DB: d, PROJECTS: "1|pk|rk|*", TZ_OFFSET_MINUTES: "420" }, NOW);
+  const weeks = (await res.json()).data;
+  assert.equal(weeks[weeks.length - 1].size, 1); // only "fresh" is new this week
 });

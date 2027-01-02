@@ -127,7 +127,7 @@ class BadRequest extends Error {}
 const cache = new Map();
 export const TTL = {
   overview: 300, trend: 300, breakdown: 300, events: 600, funnel: 300, retention: 3600,
-  live: 3, quota: 600, seo: 600, vitals: 900, insights: 1800, sources: 600, hours: 600, shop: 600, foryou: 600, notebook: 600,
+  live: 3, quota: 600, seo: 600, vitals: 900, insights: 1800, sources: 600, hours: 600, shop: 1800, foryou: 1800, notebook: 1800,
 };
 const SHARED_MIN_TTL = 60;
 
