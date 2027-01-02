@@ -293,10 +293,10 @@ export function sourceOf(firstSrc, utmSource, utmMedium, referrer) {
 // span from first to last event of each session (0 for a one-page visit).
 export async function visitorStats(db, appId, r, off, aud = "all") {
   const w = `WHERE app_id = ?${audSQL(aud, appId)} AND ts >= ? AND ts < ?`;
-  const [base, srcs, spans] = await Promise.all([
+  const [base, srcs, spans, langs] = await Promise.all([
     // Bare columns come from the row that holds MIN(ts): the visitor's first event in the range.
     all(db, `SELECT distinct_id AS d, MIN(ts) AS t0, utm_source AS us, utm_medium AS um, referrer_domain AS ref,
-                    country_code AS cc, device_type AS dev, json_extract(props, '$.lang') AS lg,
+                    country_code AS cc, device_type AS dev,
                     COUNT(DISTINCT date((ts + ?) / 1000, 'unixepoch')) AS days,
                     SUM(event = 'game_start') AS gs, SUM(event = 'game_end') AS ge,
                     SUM(COALESCE(json_extract(props, '$.player_type'), '') = 'human') AS hum,
@@ -309,17 +309,22 @@ export async function visitorStats(db, appId, r, off, aud = "all") {
                SELECT distinct_id AS d, session_id, (MAX(ts) - MIN(ts)) / 1000.0 AS span FROM events
                ${w} AND session_id != '' AND event NOT IN ('$web_vitals', '$pageleave') GROUP BY distinct_id, session_id
              ) GROUP BY d LIMIT 100000`, appId, r.from, r.to),
+    // The game's language on any event (the SDK's own $pageview carries none). Own query: a MAX() next to MIN(ts) above
+    // would change which row the bare columns come from.
+    all(db, `SELECT distinct_id AS d, MAX(json_extract(props, '$.lang')) AS lg FROM events
+             ${w} AND json_extract(props, '$.lang') IS NOT NULL GROUP BY distinct_id LIMIT 100000`, appId, r.from, r.to),
   ]);
+  const lg = new Map(langs.map((x) => [x.d, x.lg]));
   const fs = new Map(srcs.map((x) => [x.d, x.fs]));
   const sp = new Map(spans.map((x) => [x.d, x.span || 0]));
   return base.map((x) => ({
-    id: x.d, first: x.t0, source: sourceOf(fs.get(x.d), x.us, x.um, x.ref), country: x.cc || "", device: x.dev || "", lang: x.lg || "",
+    id: x.d, first: x.t0, source: sourceOf(fs.get(x.d), x.us, x.um, x.ref), country: x.cc || "", device: x.dev || "", lang: lg.get(x.d) || "",
     days: x.days || 0, games: x.gs || 0, finished: x.ge || 0, human: (x.hum || 0) > 0,
     secs: x.vt ? Number(x.act) || 0 : sp.get(x.d) || 0, measured: !!x.vt,
   }));
 }
 
-// sources groups visitors by channel (by = source | country | device | lang, the game's language on the first event): how many came,
+// sources groups visitors by channel (by = source | country | device | lang, the game's language on any event: the SDK's own $pageview has none): how many came,
 // how many really touched the page, started and finished a game, came back on another
 // day, and their median time (of the ones who touched the page).
 export async function sources(db, appId, r, by, off, aud = "all") {
